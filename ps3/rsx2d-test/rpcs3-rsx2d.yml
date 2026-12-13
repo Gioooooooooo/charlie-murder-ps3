@@ -1,0 +1,14 @@
+# RPCS3 per-boot config override for rsx2d-test (same as ps3/rpcs3-homebrew.yml, plus
+# synchronous shader compilation so the first draw with a new program is not skipped):
+#   rpcs3.exe --no-gui --config <this file> ps3\build\rsx2d-test\rsx2d-test.elf
+Core:
+  PPU Decoder: Interpreter (static)
+  LLVM Precompilation: false
+Video:
+  Shader Mode: Legacy Recompiler (single-threaded)
+  # PPU readbacks of render targets and the back buffer need the surfaces in guest memory
+  Write Color Buffers: true
+  # make PPU reads of render-target memory wait for the GPU copy (readback checks)
+  Strict Texture Flushing: true
+Log:
+  sys_tty: Trace

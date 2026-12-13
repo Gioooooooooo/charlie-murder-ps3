@@ -1,0 +1,9 @@
+/* cmgfx default sprite fragment program: XNA SpriteBatch's pixel shader,
+   texel (TEXUNIT0) multiplied by the vertex colour. */
+void main(float2 texcoord : TEXCOORD0,
+          float4 color    : COLOR0,
+          uniform sampler2D texture : TEXUNIT0,
+          out float4 oColor : COLOR)
+{
+    oColor = tex2D(texture, texcoord) * color;
+}

@@ -1,0 +1,22 @@
+/* cmgfx sprite vertex program (SpriteBatch).
+   position is in pixels of the current render target; row0..row3 are the rows of
+   (transform x projection) for column vectors, so the whole matrix is four
+   vertex-program constants (plain register writes in the command buffer).
+   Outputs COLOR0 and TEXCOORD0: the interface every sprite fragment program,
+   including the translated game effects, reads. */
+void main(float2 position : POSITION,
+          float4 color    : COLOR0,
+          float2 texcoord : TEXCOORD0,
+          uniform float4 row0,
+          uniform float4 row1,
+          uniform float4 row2,
+          uniform float4 row3,
+          out float4 oPosition : POSITION,
+          out float4 oColor    : COLOR0,
+          out float2 oTexcoord : TEXCOORD0)
+{
+    float4 p = float4(position.x, position.y, 0.0, 1.0);
+    oPosition = float4(dot(row0, p), dot(row1, p), dot(row2, p), dot(row3, p));
+    oColor = color;
+    oTexcoord = texcoord;
+}

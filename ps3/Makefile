@@ -2,7 +2,7 @@
 #   make            build every PS3 program
 #   make pkg        also build installable .pkg files
 #   make clean
-SUBDIRS := hello_rsx
+SUBDIRS := hello_rsx cil2c-smoke rsx2d-test
 
 .PHONY: all pkg clean $(SUBDIRS)
 

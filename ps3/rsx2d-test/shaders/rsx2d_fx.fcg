@@ -1,0 +1,14 @@
+/* rsx2d-test: stands in for a translated game effect. Uses the cmgfx sprite interface
+   (TEXCOORD0, COLOR0, sprite texture on TEXUNIT0), a second texture on TEXUNIT1
+   (GraphicsDevice.Textures[1]) and two uniforms that cmgfx patches into the microcode:
+   a float4 and a scalar float (the game's effects only set floats). */
+void main(float2 texcoord : TEXCOORD0,
+          float4 color    : COLOR0,
+          uniform sampler2D texture : TEXUNIT0,
+          uniform sampler2D overlay : TEXUNIT1,
+          uniform float4 tint,
+          uniform float amount,
+          out float4 oColor : COLOR)
+{
+    oColor = tex2D(texture, texcoord) * color * tint + tex2D(overlay, texcoord) * amount;
+}
