@@ -195,8 +195,7 @@ public sealed partial class Compiler
             var paths = RefPaths(n);
             if (paths.Count > 0)
             {
-                string sn = TS.IsValueType(n) ? CType(n) : StructName(n);
-                o.Append($"static const uint32_t refs_{mt}[] = {{ {string.Join(", ", paths.Select(p => $"(uint32_t)offsetof({sn}, {p})"))} }};\n");
+                o.Append($"static const uint32_t refs_{mt}[] = {{ {string.Join(", ", RefOffsets(n).Select(p => $"(uint32_t)({p})"))} }};\n");
             }
             if (constructed.Contains(n) && !n.Def.IsInterface)
             {
@@ -324,6 +323,7 @@ public sealed partial class Compiler
         o.Append($"/* entry point: {MethodCompiler.Comment(Describe(Entry))} */\n");
         o.Append("int main(int argc, char** argv)\n{\n");
         o.Append("    void* stack_base = NULL;\n");
+        o.Append("    cil_platform_set_args(argc, argv);\n");
         o.Append("    cil_rt_init((void*)&stack_base);\n");
         o.Append($"    cil_gc_set_roots(cil_ref_roots, {refRoots.Count}, cil_vt_roots, {vtRoots.Count});\n");
         string call = MethodName(Entry) + "(";

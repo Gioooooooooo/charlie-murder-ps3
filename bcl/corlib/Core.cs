@@ -219,8 +219,7 @@ namespace System
     [AttributeUsage(AttributeTargets.Enum)] public class FlagsAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.All)] public sealed class ObsoleteAttribute : Attribute { public ObsoleteAttribute() { } public ObsoleteAttribute(string message) { } public ObsoleteAttribute(string message, bool error) { } }
 
-    public abstract class Type { }
-    public struct RuntimeTypeHandle { }
+    // System.Type and System.RuntimeTypeHandle: Runtime.cs
     public struct RuntimeFieldHandle { }
     public struct RuntimeMethodHandle { }
 

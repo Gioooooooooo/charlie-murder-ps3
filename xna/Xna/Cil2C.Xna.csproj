@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    XNA Framework 4.0 subset for cil2c (docs/BOOT.md). Like the corlib it is compiled without
+    any framework reference: it references only Cil2C.Corlib. cil2c binds the game's TypeRefs
+    and MemberRefs to these types by namespace + name + signature, ignoring the assembly names
+    (Microsoft.Xna.Framework, .Game, .Graphics, .Xact, .Storage, .GamerServices, .Net, .Xdk).
+    Native work (RSX/OpenGL drawing, pads, files) goes through [RuntimeImport] to xna/native.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Cil2C.Xna</AssemblyName>
+    <RootNamespace>Microsoft.Xna.Framework</RootNamespace>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <RuntimeMetadataVersion>v4.0.30319</RuntimeMetadataVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <NoWarn>$(NoWarn);CS0626;CS0169;CS0649;CS0660;CS0661;CS0414;CS8597;CS1591;CS0824;CS0067;CS0108;CS0114</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\bcl\corlib\Cil2C.Corlib.csproj" />
+  </ItemGroup>
+</Project>

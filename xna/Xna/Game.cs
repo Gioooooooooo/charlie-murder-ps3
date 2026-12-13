@@ -1,0 +1,235 @@
+// Microsoft.Xna.Framework.Game: the application model (Game, GameTime, components, services,
+// GraphicsDeviceManager) and TitleLocation. Game.Run drives XNA's fixed-timestep loop:
+// Initialize (which ends with LoadContent), then Update at TargetElapsedTime steps and one
+// Draw + present per frame.
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using Microsoft.Xna.Framework.Content;
+using Microsoft.Xna.Framework.Graphics;
+
+namespace Microsoft.Xna.Framework
+{
+    public interface IGameComponent { void Initialize(); }
+    public interface IUpdateable { void Update(GameTime gameTime); }
+    public interface IDrawable { void Draw(GameTime gameTime); }
+
+    public class GameComponent : IGameComponent, IUpdateable, IDisposable
+    {
+        private readonly Game game;
+        public GameComponent(Game game) { this.game = game; Enabled = true; }
+        public Game Game { get { return game; } }
+        public bool Enabled { get; set; }
+        public int UpdateOrder { get; set; }
+        public virtual void Initialize() { }
+        public virtual void Update(GameTime gameTime) { }
+        public void Dispose() { }
+    }
+
+    public sealed class GameComponentCollection : Collection<IGameComponent>
+    {
+    }
+
+    public class GameServiceContainer : IServiceProvider
+    {
+        public object GetService(Type serviceType) { return null; }
+    }
+
+    public class GameTime
+    {
+        private TimeSpan elapsed, total;
+        private bool runningSlowly;
+        public GameTime() { }
+        public GameTime(TimeSpan totalGameTime, TimeSpan elapsedGameTime) { total = totalGameTime; elapsed = elapsedGameTime; }
+        public GameTime(TimeSpan totalGameTime, TimeSpan elapsedGameTime, bool isRunningSlowly) { total = totalGameTime; elapsed = elapsedGameTime; runningSlowly = isRunningSlowly; }
+        public TimeSpan ElapsedGameTime { get { return elapsed; } }
+        public TimeSpan TotalGameTime { get { return total; } }
+        public bool IsRunningSlowly { get { return runningSlowly; } }
+        internal void Set(TimeSpan totalGameTime, TimeSpan elapsedGameTime, bool slow) { total = totalGameTime; elapsed = elapsedGameTime; runningSlowly = slow; }
+    }
+
+    /// <summary>Read through reflection by the game (CharlieText): the folder of the title's files.</summary>
+    public static class TitleLocation
+    {
+        public static string Path { get { return Native.TitlePath(); } }
+    }
+
+    public class Game : IDisposable
+    {
+        private readonly GameServiceContainer services = new GameServiceContainer();
+        private readonly GameComponentCollection components = new GameComponentCollection();
+        private ContentManager content;
+        internal GraphicsDeviceManager graphicsDeviceManager;
+        private bool exitRequested;
+        private TimeSpan targetElapsedTime = new TimeSpan(166667);
+        private bool fixedTimeStep = true;
+        private int frame;
+
+        public Game()
+        {
+            Native.PlatformInit();
+            // The game reads TitleLocation.Path through reflection (Assembly.GetType + GetMethod + Invoke).
+            Cil2C.Runtime.ReflectionTable.Register("Microsoft.Xna.Framework.TitleLocation", "get_Path", InvokeTitleLocationPath);
+            content = new ContentManager(services);
+        }
+
+        static object InvokeTitleLocationPath(object target, object[] args) { return TitleLocation.Path; }
+
+        public GameComponentCollection Components { get { return components; } }
+        public ContentManager Content { get { return content; } set { content = value; } }
+        public GameServiceContainer Services { get { return services; } }
+        public GraphicsDevice GraphicsDevice { get { return graphicsDeviceManager != null ? graphicsDeviceManager.GraphicsDevice : null; } }
+        public bool IsActive { get { return true; } }
+        public bool IsMouseVisible { get; set; }
+        public bool IsFixedTimeStep { get { return fixedTimeStep; } set { fixedTimeStep = value; } }
+        public TimeSpan TargetElapsedTime { get { return targetElapsedTime; } set { targetElapsedTime = value; } }
+
+        public void Exit() { exitRequested = true; }
+
+        protected virtual void Initialize()
+        {
+            for (int i = 0; i < components.Count; i++) components[i].Initialize();
+            if (GraphicsDevice != null) LoadContent();
+        }
+        protected virtual void LoadContent() { }
+        protected virtual void UnloadContent() { }
+        protected virtual void BeginRun() { }
+        protected virtual void EndRun() { }
+        protected virtual bool BeginDraw() { return true; }
+        protected virtual void EndDraw() { }
+
+        protected virtual void Update(GameTime gameTime)
+        {
+            for (int i = 0; i < components.Count; i++)
+            {
+                IUpdateable u = components[i] as IUpdateable;
+                if (u != null) u.Update(gameTime);
+            }
+        }
+
+        protected virtual void Draw(GameTime gameTime)
+        {
+            for (int i = 0; i < components.Count; i++)
+            {
+                IDrawable d = components[i] as IDrawable;
+                if (d != null) d.Draw(gameTime);
+            }
+        }
+
+        public void Run()
+        {
+            if (graphicsDeviceManager != null) graphicsDeviceManager.CreateDevice();
+            Native.Log("xna: Game.Run: Initialize");
+            Initialize();
+            Native.Log("xna: Game.Run: entering the game loop");
+            BeginRun();
+
+            GameTime gameTime = new GameTime();
+            TimeSpan total = TimeSpan.Zero;
+            long target = targetElapsedTime.Ticks;
+            long last = Native.Ticks();
+            long accumulated = target;   // the first frame updates once
+            while (!exitRequested && !Native.QuitRequested())
+            {
+                long now = Native.Ticks();
+                long delta = now - last;
+                if (delta < 0) delta = 0;
+                last = now;
+                if (fixedTimeStep)
+                {
+                    accumulated += delta;
+                    if (accumulated < target)
+                    {
+                        int waitUs = (int)((target - accumulated) / 10);
+                        if (waitUs > 1000) Native.SleepMicroseconds(waitUs - 500);
+                        continue;
+                    }
+                    // XNA catches up with several Updates, then gives up and reports running slowly.
+                    int updates = 0;
+                    bool slow = accumulated > target * 2;
+                    while (accumulated >= target && updates < 4 && !exitRequested)
+                    {
+                        total = total + targetElapsedTime;
+                        gameTime.Set(total, targetElapsedTime, slow);
+                        Update(gameTime);
+                        accumulated -= target;
+                        updates++;
+                    }
+                    if (accumulated >= target) accumulated = 0;   // drop the backlog
+                }
+                else
+                {
+                    TimeSpan el = new TimeSpan(delta);
+                    total = total + el;
+                    gameTime.Set(total, el, false);
+                    Update(gameTime);
+                }
+                if (exitRequested) break;
+                if (BeginDraw())
+                {
+                    Draw(gameTime);
+                    EndDraw();
+                }
+                if (graphicsDeviceManager != null) graphicsDeviceManager.GraphicsDevice.Present();
+                Native.FrameEnd(frame);
+                frame++;
+            }
+            EndRun();
+            UnloadContent();
+            Native.Log("xna: Game.Run: exit after " + frame.ToString() + " frames");
+        }
+
+        public void Dispose() { }
+    }
+
+    public class GraphicsDeviceManager
+    {
+        private readonly Game game;
+        private GraphicsDevice device;
+        private int width = 1280, height = 720;
+        private bool vsync = true;
+
+        public const int DefaultBackBufferWidth = 800;
+        public const int DefaultBackBufferHeight = 480;
+
+        public GraphicsDeviceManager(Game game)
+        {
+            if (game == null) throw new ArgumentNullException("game");
+            this.game = game;
+            game.graphicsDeviceManager = this;
+        }
+
+        public GraphicsDevice GraphicsDevice { get { return device; } }
+        public int PreferredBackBufferWidth { get { return width; } set { width = value; } }
+        public int PreferredBackBufferHeight { get { return height; } set { height = value; } }
+        public bool SynchronizeWithVerticalRetrace { get { return vsync; } set { vsync = value; } }
+        public bool PreferMultiSampling { get; set; }
+        public bool IsFullScreen { get; set; }
+
+        internal void CreateDevice()
+        {
+            if (device != null) return;
+            int rc = Native.GfxInit(width, height, vsync ? 1 : 0);
+            if (rc != 0) throw new InvalidOperationException("graphics device creation failed (" + rc.ToString() + ")");
+            device = new GraphicsDevice(width, height);
+        }
+
+        /// <summary>The native back buffer is created once (1280x720, what the game asks for); later
+        /// changes only update the managed view of it.</summary>
+        public void ApplyChanges()
+        {
+            if (device == null) CreateDevice();
+        }
+
+        public void ToggleFullScreen() { }
+    }
+}
+
+namespace Microsoft.Xna.Framework.GamerServices
+{
+    /// <summary>Pumps nothing: there is no Xbox LIVE service behind this port.</summary>
+    public class GamerServicesComponent : GameComponent
+    {
+        public GamerServicesComponent(Game game) : base(game) { }
+    }
+}

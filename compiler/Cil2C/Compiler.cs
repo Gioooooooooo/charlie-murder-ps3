@@ -534,6 +534,37 @@ public sealed partial class Compiler
         return res;
     }
 
+    readonly Dictionary<NamedType, List<string>> refOffCache = new();
+
+    /// <summary>
+    /// The same reference fields as RefPaths, as C constant expressions for their byte offsets,
+    /// built from single-level offsetof() terms. MSVC (C mode) evaluates offsetof(T, a.b) with a
+    /// nested member designator to 0 in static initializers, which silently broke the GC maps of
+    /// derived classes and of structs embedded in other types.
+    /// </summary>
+    public List<string> RefOffsets(NamedType n)
+    {
+        if (refOffCache.TryGetValue(n, out var res)) return res;
+        res = new List<string>();
+        if (NeedsStruct(n))
+        {
+            string sn = "ct_" + Mangle.Type(n);
+            if (!TS.IsValueType(n))
+            {
+                var b = TS.BaseType(n);
+                if (b != null && NeedsStruct(b)) foreach (var p in RefOffsets(b)) res.Add($"offsetof({sn}, base) + {p}");
+            }
+            foreach (var (f, ft) in TS.InstanceFields(n))
+            {
+                if (TS.IsRefType(ft)) res.Add($"offsetof({sn}, {FieldName(f)})");
+                else if (ft is NamedType fn && KindOf(fn) == SK.VT)
+                    foreach (var p in RefOffsets(fn)) res.Add($"offsetof({sn}, {FieldName(f)}) + {p}");
+            }
+        }
+        refOffCache[n] = res;
+        return res;
+    }
+
     /// <summary>Size in bytes of the data behind an RVA field (its type has a ClassLayout or is primitive).</summary>
     public int FieldDataSize(FieldDefInfo f)
     {

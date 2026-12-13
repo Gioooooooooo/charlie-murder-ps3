@@ -288,7 +288,20 @@ public sealed partial class MethodCompiler
             case ILOpCode.Ldtoken:
                 {
                     var h = Tok(ins);
-                    if (h.Kind != HandleKind.FieldDefinition) throw new CompileError("ldtoken is only supported for RVA fields (array initializers); typeof() is not supported yet");
+                    if (h.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                    {
+                        // typeof(T): a System.RuntimeTypeHandle whose `value` is the address of T's
+                        // type descriptor (System.Type.GetTypeFromHandle reads the name from it).
+                        var tt = TypeTok(ins);
+                        var rth = TS.CorlibType("System.RuntimeTypeHandle");
+                        var vf = rth.Def.Fields.FirstOrDefault(f => f.Name == "value" && !f.IsStatic)
+                            ?? throw new CompileError("the corlib's System.RuntimeTypeHandle has no field `value`");
+                        string td = C.TD(tt);
+                        var r = Push(SK.VT, rth);
+                        E($"memset(&{r.N}, 0, sizeof({r.N})); {r.N}.{C.FieldName(vf)} = (intptr_t)&{td};");
+                        return;
+                    }
+                    if (h.Kind != HandleKind.FieldDefinition) throw new CompileError("ldtoken of methods is not supported");
                     st.Add(new SV { K = SK.I, T = C.TIntPtr, N = "0", TokenField = TS.GetFieldDef(Mod, (FieldDefinitionHandle)h) });
                     return;
                 }

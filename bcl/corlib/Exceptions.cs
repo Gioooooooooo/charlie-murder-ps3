@@ -23,8 +23,10 @@ namespace System
         {
             string m = Message;
             string n = RT.TypeName(this);
-            if (m == null || m.Length == 0) return n;
-            return n + ": " + m;
+            string s = (m == null || m.Length == 0) ? n : n + ": " + m;
+            if (_innerException != null)
+                s = s + "\n ---> " + _innerException.ToString() + "\n   --- End of inner exception stack trace ---";
+            return s;
         }
     }
 
