@@ -4,10 +4,13 @@
 .NET CIL into native Cell PPU code and drawn by the RSX. It targets a real PS3, with no emulator
 and no Microsoft runtime.**
 
-> **Status: work in progress.** The package pipeline, CIL analysis, content converter and PS3
-> toolchain are done and verified. The CIL compiler and the XNA layer are being built. The
-> game does not boot yet. Every number in this README comes from a tool in this repository
-> run on the retail package. Nothing here is an estimate.
+> **Status: boots to gameplay, work in progress.** The game's CIL, compiled to C by cil2c
+> together with the replacement BCL and XNA layer, runs on a PC (OpenGL) and as a native PS3
+> program in RPCS3: logos, title screen, menus, character select and the first level, at
+> 60 fps. Sound is silent, the translated post-processing shaders are not loaded yet, and
+> nothing has run on a real PS3. See [docs/BOOT.md](docs/BOOT.md). Every number in this
+> README comes from a tool in this repository run on the retail package. Nothing here is an
+> estimate.
 
 ---
 
@@ -42,7 +45,10 @@ and no Microsoft runtime.**
 | PS3 toolchain | `powerpc64-ps3-elf-gcc` 13.2 + PSL1GHT + `cgcomp` | [§7.1](#71-toolchain) |
 | RSX bring-up | Cg-shaded textured quad, double-buffered with vsync. 60 FPS for 23,326 frames in RPCS3, frame readback checked on the PPU, DualShock input working | [§7.2](#72-rsx-bring-up-ps3hello_rsx) |
 | Runtime portability | `runtime/*.c` compiles with `ppu-gcc -O2 -std=c99 -mcpu=cell` (big-endian, LP64) | [§7.4](#74-runtime-portability) |
-| cil2c, XNA layer, boot | in progress / not started | [§8](#8-roadmap) |
+| cil2c | 38/38 differential tests (19 programs, 2 IL configurations) print the same as .NET 9 | [COMPILER.md](docs/COMPILER.md) |
+| Whole game linked | 178/178 TypeRefs and 747/747 MemberRef rows bound against the corlib and the XNA layer; 8,985 methods compiled to C | [BOOT.md](docs/BOOT.md) |
+| PC boot | logos, title screen, menus, character select and the first level at 60 fps (MSVC `/O2`, OpenGL) | [BOOT.md](docs/BOOT.md#results) |
+| PS3 boot in RPCS3 | the same sequence as a PSL1GHT `EBOOT.BIN` (interpreter PPU); 60 fps on the title screen | [BOOT.md](docs/BOOT.md#ps3-in-rpcs3-interpreter-ppu-vulkan) |
 
 ---
 
@@ -202,8 +208,9 @@ appears at 169 call sites, and `Vector2`/`Vector3` account for about 13,000 site
 
 ## 5. Stage 3: cil2c, CIL to C
 
-*In progress. This section describes the design being implemented. See
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); test results will be added here when they exist.*
+*Implemented. The compiler, runtime and corlib are specified in
+[docs/COMPILER.md](docs/COMPILER.md); building and booting the whole game is in
+[docs/BOOT.md](docs/BOOT.md).*
 
 - **Whole-program compilation.** The game, `runtime/corlib` (a from-scratch C# BCL subset built
   with `NoStdLib`) and the XNA subset are compiled together from the entry point. Every
@@ -388,12 +395,16 @@ against those, so pointer size and byte order are never assumed.
 | M0 | Package extraction, CIL analysis | ✅ done |
 | M1 | Content converter (textures, fonts, effect containers, XACT banks) | ✅ done; shader translation and XMA decoding next |
 | M2 | PS3 toolchain and RSX bring-up in RPCS3 | ✅ done |
-| M3 | cil2c + runtime: test suite matches real .NET output on PC | 🔨 in progress |
-| M4 | First managed code on the PS3: a cil2c-compiled program printing to the lv2 TTY | ⏳ |
-| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | 🔨 graphics backend in progress |
-| M6 | Charlie Murder boots on PC through cil2c (replacement BCL + XNA) | ⏳ |
-| M7 | Charlie Murder boots in RPCS3 | ⏳ |
+| M3 | cil2c + runtime: test suite matches real .NET output on PC | ✅ done (38/38) |
+| M4 | First managed code on the PS3: a cil2c-compiled program printing to the lv2 TTY | ✅ done: the whole game runs as a PS3 program |
+| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | 🔨 graphics, content, input, storage and offline gamer services done; audio silent, effects not loaded yet |
+| M6 | Charlie Murder boots on PC through cil2c (replacement BCL + XNA) | ✅ done: menus and the first level at 60 fps |
+| M7 | Charlie Murder boots in RPCS3 | ✅ done: menus and the first level (interpreter PPU) |
 | M8 | Charlie Murder on a real PS3 (CFW/HEN) | ⏳ |
+
+Next: load the translated pixel shaders (`content/xenos2cg.py` output) as effect programs,
+decode XMA and mix audio on `libaudio`, real PPU threads with a thread-safe collector, and a
+first run on hardware. Details in [docs/BOOT.md](docs/BOOT.md#gaps-and-next-steps).
 
 ## 9. Building and reproducing
 
@@ -415,7 +426,18 @@ python -m unittest discover -s tests\content -v
 # 4. PS3 toolchain (once, as root in the WSL1 distro), then build and boot in RPCS3
 wsl -d Arch -u root -- bash ps3/toolchain/install-toolchain.sh
 .\ps3\build.ps1 -Run
+
+# 5. The game: cil2c over game.exe, the PC build (MSVC) and its title folder, a run
+.\tools\build_game.ps1
+.\tools\build_game.ps1 -Stage run -Shots 1150 -ExitFrame 1800
+
+# 6. The game for the PS3: ppu-gcc build, install into RPCS3's dev_hdd0, boot
+.\ps3\build_game.ps1
+.\ps3\build_game.ps1 -Stage run
 ```
+
+The game build needs Visual Studio's C++ tools for the PC program; the generated C and all
+build output stay outside the repository ([docs/BOOT.md](docs/BOOT.md)).
 
 ## 10. Repository layout
 
@@ -423,11 +445,13 @@ wsl -d Arch -u root -- bash ps3/toolchain/install-toolchain.sh
 | --- | --- |
 | [`tools/`](tools) | STFS extractor, package pipeline, `cilsurface` (CIL census), content CLI |
 | [`compiler/`](compiler) | cil2c, the CIL to C compiler (C#, `System.Reflection.Metadata`) |
-| [`runtime/`](runtime) | C runtime (GC, exceptions, type info, platform layer) and `corlib/` (C# BCL subset) |
+| [`runtime/`](runtime) | C runtime (GC, exceptions, type info, files, platform layer) |
+| [`bcl/`](bcl) | `corlib/`: the C# BCL subset (incl. threads, `ResourceManager`, the reflection the game uses) |
 | [`content/`](content) | Xbox 360 XNB / LZX / Xenos / XACT converter and `.rsxt` writer |
-| [`ps3/`](ps3) | PSL1GHT build scripts, toolchain installer, `hello_rsx`, RPCS3 test config |
+| [`xna/`](xna) | `Xna/`: the XNA 4.0 replacement in C#; `native/`: its C side (`xna_native.c`), the cmgfx RSX backend (`rsx/`) and its OpenGL twin (`pc/`) |
+| [`ps3/`](ps3) | PSL1GHT build scripts, toolchain installer, `hello_rsx`, `rsx2d-test`, the game's PS3 build (`charlie/`, `build_game.ps1`), RPCS3 configs |
 | [`tests/`](tests) | Test suites (content: 35 tests, run against the real game data when present) |
-| [`docs/`](docs) | [ANALYSIS](docs/ANALYSIS.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [API-SURFACE](docs/API-SURFACE.md) · [CONTENT](docs/CONTENT.md) · [PS3-BUILD](docs/PS3-BUILD.md) |
+| [`docs/`](docs) | [ANALYSIS](docs/ANALYSIS.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [API-SURFACE](docs/API-SURFACE.md) · [CONTENT](docs/CONTENT.md) · [PS3-BUILD](docs/PS3-BUILD.md) · [COMPILER](docs/COMPILER.md) · [RSX-BACKEND](docs/RSX-BACKEND.md) · [BOOT](docs/BOOT.md) |
 
 ## 11. Scope, legal and credits
 

@@ -9,7 +9,7 @@ loop) and with `ppu-gcc` (PSL1GHT) for the PS3 PPU, and linked with the C runtim
 flowchart LR
   P["program.dll / game.exe<br/>(CIL)"] --> C2C["cil2c<br/>compiler/Cil2C"]
   L["Cil2C.Corlib.dll<br/>bcl/corlib (C#)"] --> C2C
-  X["XNA layer (C#, later)"] -.-> C2C
+  X["XNA layer (C#)<br/>xna/Xna"] --> C2C
   C2C --> GEN["program.c<br/>(one C99 file)"]
   GEN --> CL["cl.exe (PC)"]
   GEN --> GCC["ppu-gcc (PS3)"]
@@ -44,7 +44,10 @@ dotnet <out>\cil2c-bin\cil2c.dll --link-report --md report.md <path>\game.exe <o
 
 `cil2c -o out.c <program> <libraries...>`: the first assembly must have an entry point.
 `--include file.h` (repeatable) adds `#include "file.h"` to the generated C, for prototypes of
-C functions bound with `[RuntimeImport]` outside `runtime/`. Environment variables of a
+C functions bound with `[RuntimeImport]` outside `runtime/`. `--split N` writes `<out>.h`,
+`<out>_data.c` (static fields, string literals, type descriptors, thunks, glue, `main`) and N
+files `<out>_NN.c` with the method bodies instead of one file; every symbol then has external
+linkage, and the C compiler can build the files in parallel (the game uses 24). Environment variables of a
 generated program: `CIL2C_GC_THRESHOLD=<bytes>` (collection threshold, default 4 MB),
 `CIL2C_GC_STATS=1` (print collector statistics at exit).
 
@@ -144,9 +147,10 @@ open/separator/close, `_Y` SZ array of, `_W<rank>` multi-dimensional array of, `
 | `volatile. unaligned. tail. readonly. nop` | ignored (single-threaded runtime: `volatile.` needs nothing yet) |
 
 Not supported (compile-time error naming the method and IL offset): exception filters
-(`when`), `calli`, `localloc`, `jmp`, `arglist`, `mkrefany`/`refanyval`, `ldtoken` of types
-and methods (`typeof`), generic virtual methods, explicit-layout structs, non-zero array lower
-bounds. The game uses none of them except 1 `typeof` site (API-SURFACE.md).
+(`when`), `calli`, `localloc`, `jmp`, `arglist`, `mkrefany`/`refanyval`, `ldtoken` of methods,
+generic virtual methods, explicit-layout structs, non-zero array lower bounds. The game uses
+none of them. `ldtoken` of a type (`typeof(T)`) pushes a `System.RuntimeTypeHandle` whose
+`value` is the address of T's type descriptor; `Type.GetTypeFromHandle` reads its name.
 
 ### Delegates
 
@@ -215,7 +219,10 @@ type as initialized, like .NET on one thread).
   (managed pointers into arrays/fields, `Span` pointers) keep their object alive.
 * Heap objects are traced **precisely**: `cil_type.refs` lists the offsets of reference
   fields (including inside embedded structs); arrays of references and of structs with
-  references are walked element by element.
+  references are walked element by element. The offsets are emitted as sums of single-level
+  `offsetof` terms: MSVC (C mode) evaluates `offsetof(T, a.b)` with a nested designator to 0
+  in a static initializer, which broke the maps of derived classes and embedded structs. A
+  misaligned reference aborts with the name of the type being traced.
 * A collection runs when the bytes allocated since the last one exceed max(threshold, live
   bytes). The tests run with a 256 KB threshold so that every test collects often.
 * Single-threaded today. Plan for threads: all PPU threads stop at safepoints (polls on
@@ -307,7 +314,10 @@ sequence as .NET for a given seed), exceptions with .NET's messages, `List<T>`,
 `Dictionary<K,V>` (with `Keys`/`Values` and struct enumerators, .NET enumeration order),
 `Queue<T>`, `Stack<T>`, `HashSet<T>`, comparers, `Array.Copy/Clear/IndexOf/Resize/Reverse/Sort`,
 `Collection<T>`, `ReadOnlyCollection<T>`, `Enumerable.Contains`, `TimeSpan`, `DateTime`
-(UtcNow/Ticks), `CultureInfo` (invariant), `Interlocked`, `Monitor` (no-ops),
+(UtcNow/Ticks), `CultureInfo` (invariant), `Interlocked`, `Monitor` (no-ops), `Thread`
+(`Start` runs the body to completion on the calling thread; `Sleep`), file-based
+`ResourceManager` (`.resources` versions 1 and 2), minimal reflection (`Type`, `Assembly`,
+`MethodInfo.Invoke` of static members registered with `Cil2C.Runtime.ReflectionTable`),
 `Stream`/`MemoryStream`/`FileStream`/`File`/`Path`/`BinaryReader`/`BinaryWriter`/UTF-8
 `Encoding`, `Environment`, `GC`, and the attributes the game's metadata carries.
 
@@ -355,45 +365,34 @@ PS3_RESULTS_PLACEHOLDER
 
 ## Link report against the game
 
-`cil2c --link-report game.exe Cil2C.Corlib.dll` (2026-12-13). MemberRef rows are counted
-(one member has several rows when the game uses it with several generic instantiations);
-*blocked* rows name members that exist in the corlib but are used with an XNA type argument
-(e.g. `Nullable<Rectangle>..ctor`, `List<Vector3>`), so they bind once the XNA layer exists.
-"Bound" means the reference resolves by name and signature; it does not yet mean the whole
-game compiles (cil2c has not been run on the game's method bodies).
+`cil2c --link-report game.exe Cil2C.Xna.dll Cil2C.Corlib.dll` (2026-12-13), with the XNA layer of
+`xna/Xna`: every reference binds, and every non-generic method body compiles on its own.
 
-| Referenced assembly | TypeRefs bound | MemberRef rows bound | blocked | IL sites bound | IL sites blocked |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `mscorlib` | 74 / 79 | 367 / 429 | 50 | 6,290 / 8,078 | 502 |
-| `System` | 4 / 4 | 7 / 7 | 0 | 9 / 9 | 0 |
-| `System.Core` | 1 / 1 | 1 / 1 | 0 | 1 / 1 | 0 |
-| `int[,]` accessors | | 3 / 3 | 0 | 34 / 34 | 0 |
-| `Microsoft.Xna.Framework*` (8 assemblies) | 0 / 94 | 0 / 307 | 0 | 0 / 16,315 | 0 |
-| **total** | **79 / 178** | **378 / 747** | **50** | **6,334 / 24,437** | **502** |
+| Referenced assembly | TypeRefs bound | MemberRef rows bound | IL sites bound |
+| --- | ---: | ---: | ---: |
+| `mscorlib` | 79 / 79 | 429 / 429 | 8,078 / 8,078 |
+| `System` | 4 / 4 | 7 / 7 | 9 / 9 |
+| `System.Core` | 1 / 1 | 1 / 1 | 1 / 1 |
+| `int[,]` accessors | | 3 / 3 | 34 / 34 |
+| `Microsoft.Xna.Framework*` (8 assemblies) | 94 / 94 | 307 / 307 | 16,315 / 16,315 |
+| **total** | **178 / 178** | **747 / 747** | **24,437 / 24,437** |
 
-Still missing from mscorlib (12 distinct members): `ResourceManager.GetString(string,
-CultureInfo)` (1,258 IL sites: localized text) and `CreateFileBasedResourceManager`;
-`System.Threading.Thread` (`.ctor(ThreadStart)`, `Start`, `Sleep`, `CurrentThread`,
-`SetProcessorAffinity`; 22 sites, needs the threaded runtime); reflection (`Type.GetMethod`,
-`Type.Assembly`, `Assembly.GetType`, `MethodBase.Invoke`, `Type.GetTypeFromHandle`; 5 sites).
-
+The whole program (game + corlib + XNA layer) compiles to 8,985 methods and 1,590 type
+descriptors; it builds with MSVC and `ppu-gcc` and runs ([BOOT.md](BOOT.md)).
 ## Known gaps and next steps
 
-1. **Run cil2c over the game's method bodies** (with an XNA stub assembly) to find the IL
-   patterns that fail; the link report only checks references.
-2. **Threads**: `Thread`, real `Monitor`, atomic `Interlocked`, GC safepoints and per-thread
-   stack registration, thread-local exception frames (already `__thread`).
-3. `ResourceManager` over the game's `.resources` data; `typeof`/`GetType`/minimal reflection
-   for the 5 reflection sites.
-4. `[InlineArray]` + `Unsafe`/`MemoryMarshal` intrinsics (C# 13 `params` spans), `Span<T>`
+1. **Threads**: real threads behind `Thread`, real `Monitor`, atomic `Interlocked`, GC
+   safepoints and per-thread stack registration, thread-local exception frames (already
+   `__thread`).
+2. `[InlineArray]` + `Unsafe`/`MemoryMarshal` intrinsics (C# 13 `params` spans), `Span<T>`
    indexers.
-5. Code size: share reference-type generic instantiations; interface dispatch is a linear
+3. Code size: share reference-type generic instantiations; interface dispatch is a linear
    search of the interface map (fine for the 1 to 6 interfaces a type has; cache later).
-6. GC: the conservative stack scan sorts all object addresses per collection
+4. GC: the conservative stack scan sorts all object addresses per collection
    (O(n log n)); a page map would make it O(stack). One `malloc` per object costs ~16 bytes
    of header plus malloc overhead; a size-class allocator is the next step for the PS3's 213 MB.
-7. `ValueType.Equals`/`GetHashCode` without overrides compare the raw bytes (as .NET does for
+5. `ValueType.Equals`/`GetHashCode` without overrides compare the raw bytes (as .NET does for
    tightly packed structs without references); structs with padding, floats or references
    need field-wise generated code.
-8. No stack traces, no finalizers, no weak references, culture is invariant only,
+6. No stack traces, no finalizers, no weak references, culture is invariant only,
    `Exception.StackTrace` missing.
