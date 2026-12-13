@@ -6,7 +6,7 @@
 .DESCRIPTION
   Stages (default: all PC stages):
     managed  build cil2c, the corlib and the XNA layer           -> <Work>\cil2c, <Work>\bin
-    c        run cil2c over game.exe                              -> <Work>\gen\game.c
+    c        run cil2c over game.exe                              -> <Work>\gen\game.h, game_data.c, game_NN.c
     pc       compile the C with MSVC + cmgfx's OpenGL backend     -> <Work>\pc\charlie.exe
     title    lay out the title folder the program runs from       -> <Work>\title
              (the game's own data files, the converted content as Content\)
@@ -25,9 +25,10 @@ param(
     [string]$GameFiles = '',         # extracted package (raw data files)
     [string]$Content = '',           # converter output (tools/convert_content.py --out)
     [switch]$DebugC,                 # /Od /Zi instead of /O2
+    [int]$Split = 24,                # number of C files for the method bodies
     [int[]]$Shots = @(),
     [int]$ExitFrame = -1,
-    [string]$Input = ''
+    [string]$PadInput = ''
 )
 $ErrorActionPreference = 'Continue'   # native tools write progress to stderr; exit codes are checked
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
@@ -50,9 +51,10 @@ if (Has 'managed') {
 }
 
 if (Has 'c') {
-    Step 'c: cil2c game.exe -> gen\game.c'
+    Step "c: cil2c game.exe -> gen\game.h, game_data.c, game_NN.c ($Split files)"
     New-Item -ItemType Directory -Force "$Work\gen" | Out-Null
-    & dotnet "$Work\cil2c\cil2c.dll" -o "$Work\gen\game.c" --include xna_native.h $Game "$Work\bin\Cil2C.Xna.dll" "$Work\bin\Cil2C.Corlib.dll"
+    Remove-Item "$Work\gen\game*.c", "$Work\gen\game*.h" -ErrorAction SilentlyContinue
+    & dotnet "$Work\cil2c\cil2c.dll" -o "$Work\gen\game" --split $Split --include xna_native.h $Game "$Work\bin\Cil2C.Xna.dll" "$Work\bin\Cil2C.Corlib.dll"
     if ($LASTEXITCODE) { throw 'cil2c failed' }
 }
 
@@ -65,12 +67,12 @@ if (Has 'pc') {
     $out = "$Work\pc"
     New-Item -ItemType Directory -Force $out | Out-Null
     $opt = if ($DebugC) { '/Od /Zi' } else { '/O2' }
-    $src = @("$Work\gen\game.c") + (Get-ChildItem "$repo\runtime\*.c", "$repo\runtime\platform\*.c" | ForEach-Object FullName) +
+    $src = @(Get-ChildItem "$Work\gen\game*.c" | ForEach-Object FullName) + (Get-ChildItem "$repo\runtime\*.c", "$repo\runtime\platform\*.c" | ForEach-Object FullName) +
            @("$repo\xna\native\xna_native.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c")
-    $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\rsx`""
+    $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\rsx`" /I`"$Work\gen`""
     # /bigobj: the generated file has more sections than the default COFF limit.
     # /fp:precise /fp:contract- : no FMA contraction, float results as in .NET.
-    $cl = "cl /nologo $opt /bigobj /W1 /std:c11 /fp:precise /D_CRT_SECURE_NO_WARNINGS $inc /F8388608 " +
+    $cl = "cl /nologo /MP $opt /bigobj /W1 /std:c11 /fp:precise /D_CRT_SECURE_NO_WARNINGS $inc /F8388608 " +
           "/Fo`"$out\\`" /Fd`"$out\\`" /Fe`"$out\charlie.exe`" " + (($src | ForEach-Object { "`"$_`"" }) -join ' ') +
           ' /link /STACK:8388608 opengl32.lib user32.lib gdi32.lib'
     cmd /c "call `"$vcvars`" >nul && $cl"
@@ -96,7 +98,7 @@ if (Has 'run') {
     $t = "$Work\title"
     if ($Shots.Count) { $env:CM_SHOTS = ($Shots -join ',') } else { Remove-Item Env:CM_SHOTS -ErrorAction SilentlyContinue }
     if ($ExitFrame -ge 0) { $env:CM_EXIT = "$ExitFrame" } else { Remove-Item Env:CM_EXIT -ErrorAction SilentlyContinue }
-    if ($Input) { $env:CM_INPUT = $Input } else { Remove-Item Env:CM_INPUT -ErrorAction SilentlyContinue }
+    if ($PadInput) { $env:CM_INPUT = $PadInput } else { Remove-Item Env:CM_INPUT -ErrorAction SilentlyContinue }
     $env:CIL2C_ROOT = $t
     Push-Location $t
     try { & "$Work\pc\charlie.exe" 2>&1 | Tee-Object -FilePath "$Work\pc\run.log" }

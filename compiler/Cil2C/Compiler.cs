@@ -29,7 +29,11 @@ public sealed partial class Compiler
     readonly Dictionary<NamedType, List<VSlot>> vtables = new();
     readonly Dictionary<string, int> strIds = new();
     readonly List<string> strs = new();
-    readonly List<string> rvaDecls = new();
+    readonly List<(string ctype, string name, int count, string values)> rvaDecls = new();
+    /// <summary>Several C files (one header, a data file, method files) instead of one: every
+    /// symbol gets external linkage. Set before Run().</summary>
+    public bool Split;
+    public string Linkage => Split ? "" : "static ";
     readonly Dictionary<string, FieldRef> statics = new();
     readonly List<string> staticOrder = new();
     readonly HashSet<NamedType> cctorTypes = new();
@@ -508,7 +512,7 @@ public sealed partial class Compiler
         int i = 0;
         if (m.Sig.Header.IsInstance) ps.Add($"{ThisCType(m)}{q} a{i++}");
         foreach (var p in m.Sig.ParameterTypes) ps.Add($"{CType(p)}{q} a{i++}");
-        return $"static {CType(m.Sig.ReturnType)} {nameOverride ?? MethodName(m)}({(ps.Count == 0 ? "void" : string.Join(", ", ps))})";
+        return $"{Linkage}{CType(m.Sig.ReturnType)} {nameOverride ?? MethodName(m)}({(ps.Count == 0 ? "void" : string.Join(", ", ps))})";
     }
 
     /// <summary>Reference-field paths (C member designators) inside an instance of n, for offsetof().</summary>
@@ -611,7 +615,7 @@ public sealed partial class Compiler
             });
         }
         string name = "rva_" + rvaDecls.Count;
-        rvaDecls.Add($"static const {PrimC(pn)} {name}[{vals.Count}] = {{ {string.Join(", ", vals)} }};");
+        rvaDecls.Add((PrimC(pn), name, vals.Count, string.Join(", ", vals)));
         return name;
     }
 }
