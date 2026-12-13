@@ -7,7 +7,7 @@ and no Microsoft runtime.**
 > **Status: boots to gameplay, work in progress.** The game's CIL, compiled to C by cil2c
 > together with the replacement BCL and XNA layer, runs on a PC (OpenGL) and as a native PS3
 > program in RPCS3: logos, title screen, menus, character select and the first level, at
-> 60 fps. Sound is silent, the translated post-processing shaders are not loaded yet, and
+> 60 fps, with the game's pixel shaders translated from Xenos microcode. Sound is silent and
 > nothing has run on a real PS3. See [docs/BOOT.md](docs/BOOT.md). Every number in this
 > README comes from a tool in this repository run on the retail package. Nothing here is an
 > estimate.
@@ -397,14 +397,13 @@ against those, so pointer size and byte order are never assumed.
 | M2 | PS3 toolchain and RSX bring-up in RPCS3 | ✅ done |
 | M3 | cil2c + runtime: test suite matches real .NET output on PC | ✅ done (38/38) |
 | M4 | First managed code on the PS3: a cil2c-compiled program printing to the lv2 TTY | ✅ done: the whole game runs as a PS3 program |
-| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | 🔨 graphics, content, input, storage and offline gamer services done; audio silent, effects not loaded yet |
+| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | 🔨 graphics (incl. the translated effects), content, input, storage and offline gamer services done; audio silent |
 | M6 | Charlie Murder boots on PC through cil2c (replacement BCL + XNA) | ✅ done: menus and the first level at 60 fps |
 | M7 | Charlie Murder boots in RPCS3 | ✅ done: menus and the first level (interpreter PPU) |
 | M8 | Charlie Murder on a real PS3 (CFW/HEN) | ⏳ |
 
-Next: load the translated pixel shaders (`content/xenos2cg.py` output) as effect programs,
-decode XMA and mix audio on `libaudio`, real PPU threads with a thread-safe collector, and a
-first run on hardware. Details in [docs/BOOT.md](docs/BOOT.md#gaps-and-next-steps).
+Next: decode XMA and mix audio on `libaudio`, real PPU threads with a thread-safe collector,
+a frame-by-frame comparison of the effects with the PC build, and a first run on hardware. Details in [docs/BOOT.md](docs/BOOT.md#gaps-and-next-steps).
 
 ## 9. Building and reproducing
 

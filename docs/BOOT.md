@@ -14,10 +14,10 @@ Nothing has run on a real PS3 yet.
 | M3 PC boot | done | logos, title screen, menus, character select and the first level, 60 fps (`/O2`) |
 | M4 PS3 boot | done in RPCS3 | the same sequence through to gameplay, 60 fps reported by the game and by RPCS3 |
 
-What is missing for a faithful game: sound (the XACT layer is silent), the translated pixel
-shaders are not loaded yet (effects draw with the default sprite shader, so colour grading,
-bloom, motion blur and the other post effects are absent), the worker threads run
-synchronously, and Xbox LIVE features report "offline". See [Gaps](#gaps-and-next-steps).
+The game's 12 pixel shaders run as translated programs on both backends (Cg compiled by
+`cgcomp` on the RSX, GLSL on the PC; [Effects](#effects)). What is missing for a faithful
+game: sound (the XACT layer is silent), the worker threads run synchronously, and Xbox LIVE
+features report "offline". See [Gaps](#gaps-and-next-steps).
 
 ## Pipeline
 
@@ -95,8 +95,8 @@ do not matter. Native work goes through `[RuntimeImport]` to `xna/native/xna_nat
 
 * `xna_native.c` (both targets): cmgfx calls, `.rsxt` loading straight from the file
   (`xna_tex_load_file`), effect programs (`<asset>.fpo` on the RSX, `<asset>.glsl` on the PC;
-  none are installed yet, so the default sprite program is used), pads, timing, the title
-  folder, and test automation.
+  without one the default sprite program is used), pads, timing, the title folder, and test
+  automation.
 * Pads. PS3: `ioPadGetInfo`/`ioPadGetData` once per frame (lv2 only reports changes), the
   DualShock 3 mapped to the 360 layout (Cross = A, Circle = B, Square = X, Triangle = Y,
   L1/R1 = shoulders, L2/R2 = triggers, Select = Back, analog sticks with Y inverted). PC:
@@ -121,6 +121,47 @@ Screenshots are read back from the presented frame (`cmgfx_read_front`); in RPCS
 `Write Color Buffers` (set in `ps3/rpcs3-game.yml`). On the PS3 the log is also written to
 `USRDIR/cm_log.txt`, opened and closed for every write so it can be read while RPCS3 runs.
 
+## Effects
+
+The game loads 11 effects in `LoadContent` and `worldmap` in its loader, 12 in all (`agua`, `bloom`,
+`bloomtint`, `burst`, `burstblast`, `main`, `motionblur`, `solid`, `tint`, `toast`, `tshirt`,
+`worldmap`; the package also has `floor`, `thresh` and `main.old`). `tools/build_effects.py` turns each one into what the XNA
+layer loads, next to the converter's output (`Content/fx/`, outside the repository):
+
+```
+python tools\build_effects.py --game <extracted>\Content --out <converter output> --cgcomp
+```
+
+| File | What |
+| --- | --- |
+| `<name>.fcg` | Cg from `content/xenos2cg.py` (the Xenos microcode lowered instruction by instruction) |
+| `<name>.fpo` | the Cg compiled by PSL1GHT's `cgcomp` in WSL (`-Wcg,-nofastprecision`): the RSX program |
+| `<name>.glsl` | the same program as GLSL 1.20 for the PC backend (type names, `texture2D`, `fract`, component-wise compare-and-select as `mix(..., greaterThan(...))`) |
+| `<name>.params` | `map <parameter> <element> <constant>` and `default <constant> x y z w` lines: which Xenos register (`c0`...) holds which effect parameter, and the effect file's initial values |
+
+`ContentManager.Load<Effect>` loads the program for the backend and applies the defaults;
+`EffectParameter.SetValue(float)` writes `(v, 0, 0, 0)` into the parameter's register, which
+cmgfx patches into the program (RSX) or sets as a uniform (PC). The translated programs read
+`TEXCOORD0` from the sprite vertex program and the sprite texture on unit 0, as XNA's
+SpriteBatch does; `motionblur` and `worldmap` also read unit 1 (`GraphicsDevice.Textures[1]`).
+14 of the 15 effects translate (`main.old`, unused by the game, has runtime loop counts) and
+all 14 compile with `cgcomp`; on the PC the 12 the game loads compile as GLSL.
+
+TTY lines of the RPCS3 run with the effects:
+
+```
+xna: effect /dev_hdd0/game/CMUR00001/USRDIR/Content/fx/bloom.fpo -> loaded (0)
+xna: effect /dev_hdd0/game/CMUR00001/USRDIR/Content/fx/motionblur.fpo -> loaded (0)
+...
+xna: effect /dev_hdd0/game/CMUR00001/USRDIR/Content/fx/main.fpo -> loaded (0)
+...
+xna: frame 2100, 59.8 fps
+xna: automation: exit after frame 2100
+```
+
+With them the menus get the game's dark red grading and vignette (the PC and RPCS3 captures
+of the main menu agree), and on the PC the boss introduction shows the radial `burst` blur
+(the RPCS3 run reaches that point about 100 frames later than the capture frame).
 ## What had to change in cil2c, the corlib and the runtime
 
 Found by compiling and running the real game (the 38 differential tests still pass:
@@ -199,9 +240,11 @@ above, made while the PC was compiling and running tests in parallel, the sample
 23.4 to 60.3 fps. The PPU-side readbacks show the same screens as the PC build through the
 first level; `tools/capture_window.ps1` captures of the RPCS3 window show the title screen.
 
-RPCS3 logs errors only for the effect programs that do not exist yet (`sys_fs_open ...
-fx/*.fpo: CELL_ENOENT`), plus two host notices (no double-precision shader floats and no
-passthrough DMA on this Intel GPU).
+Before the effects were installed, RPCS3 logged errors only for the missing effect programs
+(`sys_fs_open ... fx/*.fpo: CELL_ENOENT`) and two host notices (no double-precision shader
+floats and no passthrough DMA on this Intel GPU). With the effects there are no RSX errors;
+at exit lv2 reports `sys_fs_close` on descriptors 0 to 2 (newlib closing stdio) and the
+already existing `shots` folder.
 
 Proof files (screenshots, logs) are kept in `cm360-work\proof\` outside the repository:
 `pc_boot_*.png`, `pc_gameplay_*.png`, `pc_gameplay_run.log`, `rpcs3_window_title.png`,
@@ -209,10 +252,9 @@ Proof files (screenshots, logs) are kept in `cm360-work\proof\` outside the repo
 
 ## Gaps and next steps
 
-1. **Effects.** `content/xenos2cg.py` already translates the 15 pixel shaders to Cg and
-   `cgcomp` compiles them; they still need installing as `Content/fx/*.fpo` with a map from
-   effect parameters to the translated constants (`c0`...) and their default values, and a
-   GLSL form for the PC backend.
+1. **Effects.** Compare the translated effects with the PC build of the game frame by frame
+   (so far they were checked by eye in the screenshots and by the translator's own simulator
+   tests); `main.old` (not loaded by the game) uses runtime loop counts that are not mapped.
 2. **Audio.** All 655 waves are XMA: an XMA decoder (build time first), a mixer on
    `libaudio`, and the XACT cue/category/variable logic.
 3. **Threads.** Real `sys_ppu_thread` threads need a thread-safe collector (safepoints,
