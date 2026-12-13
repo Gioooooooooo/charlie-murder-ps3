@@ -516,6 +516,14 @@ void xna_program_set_float(intptr_t program, int32_t param, float value)
     if (program && param >= 0) cmgfx_program_set_float((cmgfx_program*)program, param, value);
 }
 
+void xna_program_set_vec4(intptr_t program, int32_t param, float x, float y, float z, float w)
+{
+    float v[4];
+    if (!program || param < 0) return;
+    v[0] = x; v[1] = y; v[2] = z; v[3] = w;
+    cmgfx_program_set_param((cmgfx_program*)program, param, v, 4);
+}
+
 void xna_set_program(intptr_t program) { cmgfx_set_program((cmgfx_program*)program); }
 
 /* ------------------------------------------------------------------ pads */

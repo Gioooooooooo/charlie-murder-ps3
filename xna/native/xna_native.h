@@ -57,6 +57,7 @@ void xna_sprite_draw(intptr_t tex, float x, float y, float w, float h,
 intptr_t xna_program_load(cil_string* path);
 int32_t xna_program_find_param(intptr_t program, cil_string* name);
 void xna_program_set_float(intptr_t program, int32_t param, float value);
+void xna_program_set_vec4(intptr_t program, int32_t param, float x, float y, float z, float w);
 void xna_set_program(intptr_t program);
 
 /* pads */

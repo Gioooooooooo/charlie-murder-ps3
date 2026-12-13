@@ -344,6 +344,13 @@ namespace Microsoft.Xna.Framework.Graphics
             this.value = value;
             IntPtr p = effect.program;
             if (p == IntPtr.Zero) return;
+            List<int> consts = effect.ConstantsOf(name, 0);
+            if (consts != null)
+            {
+                // a scalar lives in .x of its Xenos float4 register
+                for (int i = 0; i < consts.Count; i++) Native.ProgramSetVector(p, consts[i], value, 0f, 0f, 0f);
+                return;
+            }
             if (index == -2) index = Native.ProgramFindParam(p, name);
             if (index >= 0) Native.ProgramSetFloat(p, index, value);
         }
@@ -403,12 +410,51 @@ namespace Microsoft.Xna.Framework.Graphics
         private readonly EffectParameterCollection parameters;
         private readonly EffectTechnique technique;
 
+        // parameter name + element -> native constant handles of the translated program
+        private readonly Dictionary<string, List<int>> constants = new Dictionary<string, List<int>>();
+
         internal Effect(IntPtr program, string name)
         {
             this.program = program;
             Name = name;
             parameters = new EffectParameterCollection(this);
             technique = new EffectTechnique(this);
+        }
+
+        internal List<int> ConstantsOf(string parameter, int element)
+        {
+            List<int> l;
+            return constants.TryGetValue(parameter + "#" + element.ToString(), out l) ? l : null;
+        }
+
+        /// <summary>Reads a tools/build_effects.py ".params" description: "map &lt;param&gt; &lt;element&gt;
+        /// &lt;constant&gt;" lines bind effect parameters to program constants, "default &lt;constant&gt; x y z w"
+        /// lines give the effect file's initial values.</summary>
+        internal void ApplyParameterMap(string text)
+        {
+            if (program == IntPtr.Zero) return;
+            string[] lines = text.Split(new char[] { '\n' });
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+                string[] t = line.Split(new char[] { ' ' });
+                if (t[0] == "map" && t.Length >= 4)
+                {
+                    int handle = Native.ProgramFindParam(program, t[3]);
+                    if (handle < 0) continue;
+                    string key = t[1] + "#" + t[2];
+                    List<int> l;
+                    if (!constants.TryGetValue(key, out l)) { l = new List<int>(); constants.Add(key, l); }
+                    l.Add(handle);
+                }
+                else if (t[0] == "default" && t.Length >= 6)
+                {
+                    int handle = Native.ProgramFindParam(program, t[1]);
+                    if (handle < 0) continue;
+                    Native.ProgramSetVector(program, handle, float.Parse(t[2]), float.Parse(t[3]), float.Parse(t[4]), float.Parse(t[5]));
+                }
+            }
         }
 
         public EffectParameterCollection Parameters { get { return parameters; } }

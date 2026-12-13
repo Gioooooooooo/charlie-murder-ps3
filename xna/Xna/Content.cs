@@ -114,6 +114,9 @@ namespace Microsoft.Xna.Framework.Content
         {
             IntPtr program = Native.ProgramLoad(path);
             Effect e = new Effect(program, assetName);
+            string map = path + ".params";
+            if (program != IntPtr.Zero && File.Exists(map))
+                e.ApplyParameterMap(Encoding.UTF8.GetString(File.ReadAllBytes(map)));
             return e;
         }
 

@@ -47,6 +47,7 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_program_load")] internal static extern IntPtr ProgramLoad(string path);
         [RuntimeImport("xna_program_find_param")] internal static extern int ProgramFindParam(IntPtr program, string name);
         [RuntimeImport("xna_program_set_float")] internal static extern void ProgramSetFloat(IntPtr program, int param, float value);
+        [RuntimeImport("xna_program_set_vec4")] internal static extern void ProgramSetVector(IntPtr program, int param, float x, float y, float z, float w);
         [RuntimeImport("xna_set_program")] internal static extern void SetProgram(IntPtr program);
 
         // ---- input: returns 1 if connected. Buttons use the XNA Buttons flag values.
