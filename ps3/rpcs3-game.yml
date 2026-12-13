@@ -1,0 +1,13 @@
+# RPCS3 per-boot config override for the game build (ps3\build_game.ps1 -Stage run):
+#   rpcs3.exe --no-gui --config <this file> dev_hdd0\game\CMUR00001\USRDIR\EBOOT.BIN
+# Only these keys differ from RPCS3's defaults; the user's global config.yml is not touched.
+Core:
+  # The interpreter needs no up-front compilation of the 30+ MB executable.
+  PPU Decoder: Interpreter (static)
+  LLVM Precompilation: false
+Video:
+  Shader Mode: Async Recompiler (multi-threaded)
+  # The game's screenshot automation reads the presented frame back on the PPU.
+  Write Color Buffers: true
+Log:
+  sys_tty: Trace

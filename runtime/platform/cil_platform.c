@@ -5,6 +5,7 @@
 #include "cil_platform.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(__PPU__)
 /* ------------------------------------------------------------------------
@@ -94,9 +95,27 @@ const char* cil_platform_argv(int i) { return (i >= 0 && i < g_argc && g_argv) ?
 /* stdio exists on every target (PSL1GHT routes it to the lv2 TTY). */
 void cil_platform_init(void) { }
 
+/* The log file is opened for each write and closed again, so other programs (an emulator's host
+   file system keeps open files locked) can read it while the game runs. */
+static char g_log_path[512];
+
+void cil_platform_set_log_file(const char* path)
+{
+    FILE* f;
+    g_log_path[0] = 0;
+    if (!path || strlen(path) >= sizeof(g_log_path)) return;
+    strcpy(g_log_path, path);
+    f = fopen(g_log_path, "w");
+    if (f) fclose(f); else g_log_path[0] = 0;
+}
+
 void cil_platform_write(int fd, const char* data, size_t len)
 {
     fwrite(data, 1, len, fd == 2 ? stderr : stdout);
+    if (g_log_path[0]) {
+        FILE* f = fopen(g_log_path, "ab");
+        if (f) { fwrite(data, 1, len, f); fclose(f); }
+    }
 }
 
 void cil_platform_flush(void)

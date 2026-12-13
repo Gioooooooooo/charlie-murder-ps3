@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 #include <sysutil/sysutil.h>
 #include <io/pad.h>
-#include <lv2/sysfs.h>
+#include <sys/file.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -53,11 +53,16 @@ static void logf_(const char* fmt, ...);
 #include <stdarg.h>
 static void logf_(const char* fmt, ...)
 {
+    char buf[1024];
+    int n;
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fflush(stdout);
+    if (n < 0) return;
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+    cil_platform_write(1, buf, (size_t)n);   /* stdout (the lv2 TTY on the PS3) + the run log file */
+    cil_platform_flush();
 }
 
 /* ------------------------------------------------------------------ strings */
@@ -248,6 +253,9 @@ static void screenshot(int frame)
 /* ------------------------------------------------------------------ platform */
 
 #if defined(__PPU__)
+#ifndef XNA_PS3_TITLE_DIR
+#define XNA_PS3_TITLE_DIR "/dev_hdd0/game/CMUR00001/USRDIR"   /* when argv[0] is not a path */
+#endif
 static volatile int g_exit_requested;
 static void sysutil_cb(u64 status, u64 param, void* usrdata)
 {
@@ -273,7 +281,14 @@ void xna_platform_init(void)
             memcpy(root, a0, n);
             root[n] = 0;
             cil_io_set_root(root);
+        } else {
+            cil_io_set_root(XNA_PS3_TITLE_DIR);
         }
+    }
+    {
+        char lp[1100];
+        snprintf(lp, sizeof(lp), "%scm_log.txt", cil_io_root());
+        cil_platform_set_log_file(lp);
     }
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, sysutil_cb, NULL);
     ioPadInit(7);
@@ -639,6 +654,10 @@ int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, floa
             if (s & P_LU) *ly = 1.0f;
             if (s & P_LD) *ly = -1.0f;
         }
+    }
+    if (index == 0) {
+        static uint32_t last = 0;
+        if (b != last) { logf_("xna: pad 0 buttons 0x%04x at frame %d\n", b, A.frame); last = b; }
     }
     *buttons = b;
     return connected;

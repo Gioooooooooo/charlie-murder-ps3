@@ -62,6 +62,10 @@ int cil_thread_start(cil_thread_fn fn, void* arg, size_t stack_size);
 void cil_platform_init(void);
 /* fd: 1 = stdout, 2 = stderr. */
 void cil_platform_write(int fd, const char* data, size_t len);
+/* Also copy everything written through cil_platform_write to this file (NULL: stop). On the PS3
+   the TTY is only visible through a debugger or the emulator's log, so a file in the title
+   folder is the readable trace of a run. */
+void cil_platform_set_log_file(const char* path);
 void cil_platform_flush(void);
 CIL_NORETURN void cil_platform_exit(int code);
 const char* cil_platform_getenv(const char* name);
