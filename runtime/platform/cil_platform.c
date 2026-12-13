@@ -85,6 +85,12 @@ int cil_thread_start(cil_thread_fn fn, void* arg, size_t stack_size)
 }
 #endif
 
+static int g_argc;
+static char** g_argv;
+void cil_platform_set_args(int argc, char** argv) { g_argc = argc; g_argv = argv; }
+int cil_platform_argc(void) { return g_argc; }
+const char* cil_platform_argv(int i) { return (i >= 0 && i < g_argc && g_argv) ? g_argv[i] : NULL; }
+
 /* stdio exists on every target (PSL1GHT routes it to the lv2 TTY). */
 void cil_platform_init(void) { }
 
@@ -118,14 +124,17 @@ int64_t cil_platform_ticks(void)
     QueryPerformanceCounter(&c);
     return (int64_t)((double)c.QuadPart * (10000000.0 / (double)f.QuadPart));
 }
+void cil_platform_sleep_ms(int32_t ms) { Sleep((DWORD)(ms < 0 ? 0 : ms)); }
 #else
 #include <sys/time.h>
+#include <unistd.h>
 int64_t cil_platform_ticks(void)
 {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (int64_t)tv.tv_sec * 10000000 + (int64_t)tv.tv_usec * 10;
 }
+void cil_platform_sleep_ms(int32_t ms) { if (ms > 0) usleep((useconds_t)ms * 1000u); }
 #endif
 
 const char* cil_platform_getenv(const char* name)

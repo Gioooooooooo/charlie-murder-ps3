@@ -1,0 +1,67 @@
+/*
+ * xna_native.h - C side of the XNA layer's [RuntimeImport] methods (xna/Xna/Native.cs).
+ *
+ * One implementation (xna_native.c) for both targets: graphics go to cmgfx (RSX on the PS3,
+ * OpenGL on the PC), pads to ioPad (PS3) or XInput + keyboard (PC), files through the cil2c
+ * runtime's root folder (runtime/cil_io.c). Parameter types follow docs/COMPILER.md
+ * ("Binding C# to C"): bool -> uint8_t, string -> cil_string*, arrays -> cil_array*,
+ * IntPtr -> intptr_t, out T -> T*.
+ *
+ * Test automation (both targets), read from <title>/cm_autotest.txt (key=value lines) and,
+ * on the PC, from environment variables of the same name in upper case with a CM_ prefix:
+ *   shots=60,600,1200    frames whose presented image is saved as <title>/shots/shot_NNNNN.bmp
+ *   exit=1800            leave the game loop after that frame
+ *   input=600-605:START;900-910:A+LEFT   buttons held on pad 0 during frame ranges
+ *   log_every=300        print frame number and frame rate every N frames
+ */
+#ifndef XNA_NATIVE_H
+#define XNA_NATIVE_H
+
+#include <stdint.h>
+#include "cil_runtime.h"
+#include "cmgfx.h"        /* some imports bind straight to cmgfx_* functions */
+
+/* platform / loop */
+void xna_platform_init(void);
+int64_t xna_ticks(void);
+void xna_sleep_us(int32_t us);
+uint8_t xna_quit_requested(void);
+void xna_frame_end(int32_t frame);
+void xna_log(cil_string* message);
+cil_string* xna_title_path(void);
+cil_string* xna_save_path(void);
+void xna_make_dir(cil_string* path);
+
+/* device */
+int32_t xna_gfx_init(int32_t width, int32_t height, int32_t vsync);
+void xna_gfx_clear(uint32_t options, uint32_t color, float depth, int32_t stencil);
+void xna_gfx_present(void);
+void xna_gfx_set_render_target(intptr_t target);
+void xna_gfx_set_texture(uint32_t unit, intptr_t tex);
+
+/* textures */
+intptr_t xna_tex_load_rsxt(cil_array* data, int32_t size, int32_t* err);
+intptr_t xna_tex_load_file(cil_string* path, int32_t* width, int32_t* height, int32_t* err);
+intptr_t xna_rt_create(int32_t width, int32_t height, int32_t* err);
+void xna_tex_destroy(intptr_t tex);
+int32_t xna_tex_width(intptr_t tex);
+int32_t xna_tex_height(intptr_t tex);
+
+/* sprites */
+void xna_sprite_begin(cil_array* transform);
+void xna_sprite_draw(intptr_t tex, float x, float y, float w, float h,
+                     float src_x, float src_y, float src_w, float src_h,
+                     uint32_t color, float rotation, float origin_x, float origin_y, int32_t effects);
+
+/* effects */
+intptr_t xna_program_load(cil_string* path);
+int32_t xna_program_find_param(intptr_t program, cil_string* name);
+void xna_program_set_float(intptr_t program, int32_t param, float value);
+void xna_set_program(intptr_t program);
+
+/* pads */
+int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, float* rx, float* ry,
+                    float* lt, float* rt);
+void xna_pad_vibrate(int32_t index, float left, float right);
+
+#endif /* XNA_NATIVE_H */

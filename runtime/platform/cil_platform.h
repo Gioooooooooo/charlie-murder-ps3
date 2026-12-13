@@ -67,5 +67,12 @@ CIL_NORETURN void cil_platform_exit(int code);
 const char* cil_platform_getenv(const char* name);
 /* Monotonic time in 100 ns ticks (System.DateTime/Stopwatch/Environment.TickCount). */
 int64_t cil_platform_ticks(void);
+/* Thread.Sleep */
+void cil_platform_sleep_ms(int32_t ms);
+/* main()'s arguments, recorded by the generated main before anything else runs
+   (on the PS3 argv[0] is the path of the running ELF/SELF: the title folder is next to it). */
+void cil_platform_set_args(int argc, char** argv);
+int cil_platform_argc(void);
+const char* cil_platform_argv(int i);
 
 #endif /* CIL_PLATFORM_H */

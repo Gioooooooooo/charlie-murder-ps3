@@ -417,6 +417,11 @@ cil_string* cil_fmt_r4(float v) { return fmt_float((double)v, 1); }
 
 /* ------------------------------------------------------------------ System.Object / ValueType / Enum helpers */
 
+cil_string* cil_type_name_of(intptr_t td)
+{
+    return cil_string_from_utf8(((const cil_type*)cil_nullchk((void*)td))->name);
+}
+
 cil_string* cil_object_typename(cil_object* o)
 {
     return cil_string_from_utf8(((cil_object*)cil_nullchk(o))->type->name);

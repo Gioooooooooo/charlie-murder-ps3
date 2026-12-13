@@ -10,25 +10,62 @@
 #define CIL_MAX_FILES 64
 static FILE* g_files[CIL_MAX_FILES];
 
-/* UTF-16 path -> UTF-8 (malloc'd) */
+/* Relative paths are taken relative to a root folder (the title folder of a game: XNA titles
+   open their files relative to it). lv2 has no current directory, so on the PS3 the program
+   sets the root with cil_io_set_root (default /dev_hdd0/tmp/); on a PC the default is the
+   current directory, or CIL2C_ROOT if set. Backslashes are turned into slashes. */
 #if defined(__PPU__)
-/* lv2 has no current directory: relative paths are taken relative to this folder */
 #define CIL_REL_ROOT "/dev_hdd0/tmp/"
 #else
 #define CIL_REL_ROOT ""
 #endif
 
-static char* path_utf8(cil_string* s)
+static char g_root[1024] = CIL_REL_ROOT;
+static int g_root_init;
+
+void cil_io_set_root(const char* root)
+{
+    size_t n = root ? strlen(root) : 0;
+    g_root_init = 1;
+    if (n == 0) { g_root[0] = 0; return; }
+    if (n > sizeof(g_root) - 2) n = sizeof(g_root) - 2;
+    memcpy(g_root, root, n);
+    if (g_root[n - 1] != '/' && g_root[n - 1] != '\\') g_root[n++] = '/';
+    g_root[n] = 0;
+}
+
+const char* cil_io_root(void)
+{
+    if (!g_root_init) {
+        const char* e = cil_platform_getenv("CIL2C_ROOT");
+        g_root_init = 1;
+        if (e && *e) cil_io_set_root(e);
+    }
+    return g_root;
+}
+
+static int is_absolute(const uint16_t* c, int32_t n)
+{
+    if (n > 0 && (c[0] == '/' || c[0] == '\\')) return 1;
+    if (n > 1 && c[1] == ':') return 1;   /* C:\... (PC) or dev_hdd0:... style */
+    return 0;
+}
+
+/* UTF-16 path -> UTF-8 (malloc'd), resolved against the root */
+char* cil_io_resolve(cil_string* s)
 {
     int32_t i, k = 0;
-    char* p = (char*)malloc((size_t)s->length * 3 + sizeof(CIL_REL_ROOT));
+    const char* root = cil_io_root();
+    size_t rl = strlen(root);
+    char* p = (char*)malloc((size_t)s->length * 3 + rl + 1);
     if (!p) return NULL;
-    if (s->length == 0 || s->chars[0] != '/') {
-        memcpy(p, CIL_REL_ROOT, sizeof(CIL_REL_ROOT) - 1);
-        k = (int32_t)sizeof(CIL_REL_ROOT) - 1;
+    if (!is_absolute(s->chars, s->length)) {
+        memcpy(p, root, rl);
+        k = (int32_t)rl;
     }
     for (i = 0; i < s->length; i++) {
         uint32_t c = s->chars[i];
+        if (c == '\\') c = '/';
         if (c < 0x80) p[k++] = (char)c;
         else if (c < 0x800) { p[k++] = (char)(0xC0 | (c >> 6)); p[k++] = (char)(0x80 | (c & 0x3F)); }
         else { p[k++] = (char)(0xE0 | (c >> 12)); p[k++] = (char)(0x80 | ((c >> 6) & 0x3F)); p[k++] = (char)(0x80 | (c & 0x3F)); }
@@ -36,6 +73,8 @@ static char* path_utf8(cil_string* s)
     p[k] = 0;
     return p;
 }
+
+#define path_utf8 cil_io_resolve
 
 /* FileMode: CreateNew=1 Create=2 Open=3 OpenOrCreate=4 Truncate=5 Append=6; FileAccess: Read=1 Write=2 ReadWrite=3.
    Returns a handle >= 0, -1 if the file does not exist, -2 on other errors. */

@@ -63,3 +63,7 @@ id_ed25519
 node_modules/
 dist/
 .venv/
+
+# Backups written by editing tools
+*.backup-*
+

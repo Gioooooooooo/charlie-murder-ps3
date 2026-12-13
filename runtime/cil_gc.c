@@ -95,10 +95,18 @@ int64_t cil_gc_total_memory(void)
 
 /* ---------------------------------------------------------------- mark */
 
+static const cil_type* g_scanning;     /* object being traced, for the diagnostic below */
+
 static void mark(void* p)
 {
     cil_gchdr* h;
     if (!p) return;
+    if ((uintptr_t)p & (sizeof(void*) - 1)) {
+        /* every object is pointer-aligned: a reference field that is not means a wrong GC map */
+        fprintf(stderr, "cil gc: misaligned reference %p while tracing a %s\n", p,
+                g_scanning ? g_scanning->name : "(root)");
+        abort();
+    }
     h = (cil_gchdr*)p - 1;
     if (h->info & (CIL_GC_MARK | CIL_GC_PERMANENT)) return;
     h->info |= CIL_GC_MARK;
@@ -120,6 +128,7 @@ static void scan_object(cil_object* o)
 {
     const cil_type* t = o->type;
     uint32_t k;
+    g_scanning = t;
     if (t->flags & CIL_TF_ARRAY) {
         cil_array* a = (cil_array*)o;
         int32_t i;
@@ -128,7 +137,22 @@ static void scan_object(cil_object* o)
             for (i = 0; i < a->length; i++) mark(d[i]);
         } else if (t->element && t->element->n_refs) {
             const char* d = (const char*)CIL_ARRAY_ELEMS(a);
-            for (i = 0; i < a->length; i++) mark_value(d + (size_t)i * t->size, t->element);
+            for (i = 0; i < a->length; i++) {
+                const char* e = d + (size_t)i * t->size;
+                uint32_t r;
+                for (r = 0; r < t->element->n_refs; r++) {
+                    void* p = *(void* const*)(e + t->element->refs[r]);
+                    if ((uintptr_t)p & (sizeof(void*) - 1)) {
+                        size_t w;
+                        fprintf(stderr, "cil gc: %s: element %d of %d, element size %u, ref offset %u holds %p; element words:",
+                                t->name, (int)i, (int)a->length, (unsigned)t->size, (unsigned)t->element->refs[r], p);
+                        for (w = 0; w + 4 <= t->size; w += 4) fprintf(stderr, " %08x", *(const uint32_t*)(e + w));
+                        fprintf(stderr, "\n");
+                        abort();
+                    }
+                    mark(p);
+                }
+            }
         }
     } else if (t->flags & CIL_TF_VALUETYPE) {
         mark_value((const char*)o + t->box_offset, t);
