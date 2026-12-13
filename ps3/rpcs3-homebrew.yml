@@ -1,0 +1,17 @@
+# RPCS3 per-boot config override for PS3 test builds:
+#   rpcs3.exe --no-gui --config <this file> <program>.elf
+# Only these keys differ from RPCS3's defaults; the user's global config.yml is not touched.
+Core:
+  # Small homebrew runs fine interpreted; avoids LLVM-compiling the ELF and
+  # precompiling every firmware module on first boot.
+  PPU Decoder: Interpreter (static)
+  LLVM Precompilation: false
+Video:
+  # Skip the "Precompiling shader interpreter variants" step (hundreds of variants).
+  Shader Mode: Async Recompiler (multi-threaded)
+  # Write rendered surfaces back to guest memory so the PPU-side frame
+  # readback in hello_rsx sees what the RSX drew.
+  Write Color Buffers: true
+Log:
+  # Log every sys_tty_write (printf) into RPCS3.log as well as TTY.log.
+  sys_tty: Trace

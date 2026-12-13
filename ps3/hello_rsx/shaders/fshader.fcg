@@ -1,0 +1,9 @@
+/* hello_rsx fragment program: checkerboard texture modulated by the
+   interpolated vertex colour (the tint). */
+void main(float2 texcoord : TEXCOORD0,
+          float4 tint : COLOR0,
+          uniform sampler2D texture,
+          out float4 color : COLOR)
+{
+    color = tex2D(texture, texcoord) * tint;
+}

@@ -1,0 +1,19 @@
+/* hello_rsx vertex program.
+   position is already in clip space; rot = (cos, sin, scaleX, scaleY) spins the
+   quad and corrects for the display aspect. tint is passed to the fragment
+   program as COLOR0, so per-frame values only ever touch vertex constants
+   (register writes) and the fragment program never needs patching. */
+void main(float4 position : POSITION,
+          float2 texcoord : TEXCOORD0,
+          uniform float4 rot,
+          uniform float4 tint,
+          out float4 oPosition : POSITION,
+          out float2 oTexcoord : TEXCOORD0,
+          out float4 oColor : COLOR0)
+{
+    float2 p = float2(position.x * rot.x - position.y * rot.y,
+                      position.x * rot.y + position.y * rot.x);
+    oPosition = float4(p.x * rot.z, p.y * rot.w, position.z, 1.0);
+    oTexcoord = texcoord;
+    oColor = tint;
+}
