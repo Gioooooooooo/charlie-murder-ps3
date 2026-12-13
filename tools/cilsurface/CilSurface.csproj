@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    cilsurface: measures the API and CIL-feature surface of a managed assembly
+    (the game's game.exe) using only System.Reflection.Metadata from the .NET SDK.
+    No third-party packages.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>cilsurface</AssemblyName>
+    <RootNamespace>CilSurface</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>
