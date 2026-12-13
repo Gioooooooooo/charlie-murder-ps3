@@ -1,0 +1,65 @@
+# Game data never enters this repository
+*.xex
+*.xnb
+*.xwb
+*.xsb
+*.xgs
+*.zsx
+*.zax
+*.zmx
+*.zwx
+*.zfx
+*.zcm
+*.img
+*.iso
+*.7z
+game/
+managed/
+work/
+extracted/
+/tmp/
+
+# Decompiled or generated game code
+decompiled/
+generated/
+*.g.c
+*.g.h
+
+# Build output
+bin/
+obj/
+build/
+out/
+*.o
+*.a
+*.elf
+*.self
+*.pkg
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+*.lib
+
+# Python / editors / OS
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db
+
+# Secrets and keys
+*.key
+*.pem
+.env
+keys/
+.env.*
+!.env.example
+id_rsa
+id_ed25519
+node_modules/
+dist/
+.venv/
