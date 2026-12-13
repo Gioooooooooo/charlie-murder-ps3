@@ -331,8 +331,12 @@ void xna_frame_end(int32_t frame)
         if (A.shots[i] == frame) screenshot(frame);
     if (A.log_every > 0 && frame > 0 && frame % A.log_every == 0) {
         double secs = (double)(now - A.last_log_ticks) / 1e7;
+        cmgfx_stats st;
+        cmgfx_get_stats(&st);
         if (A.last_log_ticks != 0 && secs > 0)
-            logf_("xna: frame %d, %.1f fps\n", frame, (double)(frame - A.last_log_frame) / secs);
+            logf_("xna: frame %d, %.1f fps, managed heap %.1f MB, %u textures %.1f MB in video memory\n", frame,
+                  (double)(frame - A.last_log_frame) / secs, (double)cil_gc_total_memory() / 1048576.0,
+                  (unsigned)st.textures_alive, (double)st.local_bytes_in_use / 1048576.0);
         else
             logf_("xna: frame %d\n", frame);
         A.last_log_ticks = now;

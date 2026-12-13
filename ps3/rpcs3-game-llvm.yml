@@ -1,0 +1,12 @@
+# RPCS3 per-boot config override for the game with the LLVM PPU recompiler
+# (ps3\build_game.ps1 -Stage run -Config ps3\rpcs3-game-llvm.yml). The first boot compiles the
+# executable's PPU code and the firmware modules it uses and caches the result; later boots
+# start at once. Otherwise the same as rpcs3-game.yml.
+Core:
+  PPU Decoder: Recompiler (LLVM)
+  LLVM Precompilation: false
+Video:
+  Shader Mode: Async Recompiler (multi-threaded)
+  Write Color Buffers: true
+Log:
+  sys_tty: Trace

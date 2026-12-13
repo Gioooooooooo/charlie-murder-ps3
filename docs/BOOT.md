@@ -250,6 +250,37 @@ Proof files (screenshots, logs) are kept in `cm360-work\proof\` outside the repo
 `pc_boot_*.png`, `pc_gameplay_*.png`, `pc_gameplay_run.log`, `rpcs3_window_title.png`,
 `rpcs3_gameplay_*.png`, `rpcs3_gameplay_TTY.log`, `rpcs3_boot_TTY.log`.
 
+### Longer runs
+
+A scripted session (automation input: START, through the menus with A, then walking right
+with an attack every 40 frames until frame 6,000) plays the game's opening on both targets
+without a crash: the fight in hell, the boss introduction, Charlie's death and the cutscene,
+and the first street level with zombies and the HUD.
+
+| | PC (MSVC `/Od` build) | RPCS3, interpreter PPU | RPCS3, LLVM PPU recompiler |
+| --- | --- | --- | --- |
+| Frames | 6,001, exit code 0 | 6,001, `cil2c: exit code 0` | 6,001, `cil2c: exit code 0` |
+| Frame rate samples (every 300 frames from frame 2,100) | 35.7 to 43.2 fps (debug build) | 20.8 to 49.9 fps | 52.5 to 59.4 fps |
+| Log | `proof\pc_long_run.log` | `proof\rpcs3_long_TTY.log` | `proof\rpcs3_llvm_long_TTY.log` |
+
+The PS3 numbers are the emulator on this laptop, not hardware; the drops come with many
+enemies on screen. With `ps3/rpcs3-game-llvm.yml` RPCS3 first compiles the executable and the
+48 PPU modules it loads (about 6.5 minutes here, shown as "Compiling PPU Modules"), then caches
+them; the same run then stays between 52.5 and 59.4 fps.
+### Memory (RPCS3, same session)
+
+Every `log_every` line also reports the collector's heap (live bytes after the last
+collection plus what was allocated since) and cmgfx's texture memory in RSX local memory:
+
+```
+xna: frame 600, 60.0 fps, managed heap 7.0 MB, 155 textures 153.1 MB in video memory
+xna: frame 3600, 60.0 fps, managed heap 12.8 MB, 192 textures 214.3 MB in video memory
+xna: frame 6000, 58.0 fps, managed heap 11.0 MB, 193 textures 214.8 MB in video memory
+```
+
+The managed heap is small (7 to 16 MB over the session). Video memory is the tight budget:
+after the first street level the textures take 214.8 MB of the RSX's 256 MB, next to the
+display buffers, depth buffer, render targets and rings.
 ## Gaps and next steps
 
 1. **Effects.** Compare the translated effects with the PC build of the game frame by frame
@@ -262,7 +293,9 @@ Proof files (screenshots, logs) are kept in `cm360-work\proof\` outside the repo
    background texture loader would block if it ever ran before the main loader finished.
 4. **Real hardware.** Everything PS3-side has only run in RPCS3; the next check is a
    CFW/HEN console (`EBOOT.BIN` is ready for a `.pkg`).
-5. **Memory.** No measurement yet of main-memory and RSX local-memory use on the PS3 over a
-   long play session (213 MB / 256 MB budgets).
+5. **Video memory.** 214.8 MB of textures in RSX local memory after the first street level
+   (above). cmgfx has no fallback yet: a texture that does not fit fails to load. Next:
+   textures in main memory mapped for the RSX (`GCM_LOCATION_CELL`) when local memory runs
+   short, and releasing groups the game unloads.
 6. **PC exit.** One PC run hung at process exit (after `Game.Run` returned) while the test
    suite was building in parallel; not reproduced since.
