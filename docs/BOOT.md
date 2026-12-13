@@ -265,8 +265,9 @@ and the first street level with zombies and the HUD.
 
 The PS3 numbers are the emulator on this laptop, not hardware; the drops come with many
 enemies on screen. With `ps3/rpcs3-game-llvm.yml` RPCS3 first compiles the executable and the
-48 PPU modules it loads (about 6.5 minutes here, shown as "Compiling PPU Modules"), then caches
-them; the same run then stays between 52.5 and 59.4 fps.
+48 PPU modules it loads (6 to 7 minutes here, shown as "Compiling PPU Modules"; a new
+`EBOOT.BIN` is compiled again), then caches them; the same run then stays between 52.5 and
+59.4 fps.
 ### Memory (RPCS3, same session)
 
 Every `log_every` line also reports the collector's heap (live bytes after the last
