@@ -98,7 +98,7 @@ static void make_dir_utf8(const char* p)
 /* ------------------------------------------------------------------ automation */
 
 #define MAX_SHOTS 64
-#define MAX_INPUTS 128
+#define MAX_INPUTS 1024
 static struct {
     int shots[MAX_SHOTS];
     int nshots;
@@ -168,7 +168,7 @@ static void load_automation(void)
     snprintf(path, sizeof(path), "%scm_autotest.txt", cil_io_root());
     f = fopen(path, "rb");
     if (f) {
-        char line[1024];
+        static char line[16384];
         logf_("xna: automation settings from %s\n", path);
         while (fgets(line, sizeof(line), f)) {
             char* eq = strchr(line, '=');
