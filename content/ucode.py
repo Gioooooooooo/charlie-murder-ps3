@@ -61,8 +61,12 @@ class CfInstr:
     # lo: address 0..11, count 12..14, is_yield 15, sequence 16..27, vc_hi 28..31
     # hi: vc_lo 0..1 (bits 32..33)
     #     exec:          is_predicate_clean = bit 9 (bit 41)
-    #     cond_exec:     bool_address = bits 2..9 (34..41), condition = bit 10 (42)
-    #     cond_exec_pred: condition = bit 10 (42)
+    #     cond_exec and cond_exec_pred_clean (opcodes 3, 4, 13, 14): bool_address = bits
+    #                    2..9 (34..41), condition = bit 10 (42). Despite Xenia's name, 13/14
+    #                    test a *boolean constant* like 3/4 (and also clean the predicate):
+    #                    in floor/thresh the bool parameter `green` (CTAB b0) selects between
+    #                    two such blocks exactly as the PC build's `cmp` on `green` does.
+    #     cond_exec_pred (5, 6): condition = bit 10 (42), tested against the predicate p0
     #     all:           address_mode = bit 11 (43), opcode = bits 12..15 (44..47)
     @property
     def address(self):
@@ -118,9 +122,9 @@ class CfInstr:
         n = self.name
         if op in CF_EXEC:
             s = f"{n} addr={self.address} cnt={self.count}"
-            if op in (3, 4):
+            if op in (3, 4, 13, 14):
                 s = f"{n} {'' if self.condition else '!'}b{self.bool_address} addr={self.address} cnt={self.count}"
-            elif op in (5, 6, 13, 14):
+            elif op in (5, 6):
                 s = f"{n} {'' if self.condition else '!'}p0 addr={self.address} cnt={self.count}"
             if self.is_yield:
                 s += " yield"
@@ -286,7 +290,10 @@ def _src_text(ins: AluInstr, i: int, comps, const_slot: int) -> str:
             return f"{neg}|{r}{sw}|"
         return f"{neg}{r}{sw}"
     rel = ins.const_0_rel_abs if const_slot == 0 else ins.const_1_rel_abs
-    if rel and not ins.address_absolute:
+    # relative constant addressing: address_absolute = 1 -> relative to a0, 0 -> to the loop
+    # index aL (Xenia's naming of the bit is misleading; main.old indexes its light arrays
+    # with aL inside loops and never sets a0)
+    if rel and ins.address_absolute:
         r = f"c[{reg}+a0]"
     elif rel:
         r = f"c[{reg}+aL]"
@@ -359,7 +366,7 @@ def disasm_alu(ins: AluInstr, kind: str = "ps", consts_used=None):
             a = f"{cneg}c{ins.src_reg(3)}.{XYZW[ccomp]}"
             if consts_used is not None:
                 consts_used.add(ins.src_reg(3))
-            b = f"r{treg}.{XYZW[tcomp]}"
+            b = f"{cneg}r{treg}.{XYZW[tcomp]}"  # the src3 negate applies to both parts
             line = f"{pred}{name}{sat} {dest}.{mask_text(smask)}, {a}, {b}"
         elif n == 0:
             line = f"{pred}{name}{sat} {dest}.{mask_text(smask)}"
