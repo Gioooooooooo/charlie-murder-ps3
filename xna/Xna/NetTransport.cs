@@ -1,8 +1,12 @@
 // The wire protocol under NetworkSession. Every UDP packet starts with
-//   "CMN1"  byte type  uint id   (id = the session, or the search for Find / Found)
-// Find/Found/Join/Accept/Refuse/Leave stand alone; Data belongs to a NetConnection, which numbers,
-// acknowledges and resends the reliable messages, splits long ones, and delivers them in order.
-// Unreliable messages are sent once, and one that arrives after a newer one is dropped.
+//   "CMN2"  byte type  uint id   (id = the session, or the search for Find / Found)
+// Find/Found/Join/Accept/Refuse stand alone. Join carries a random token that only the two machines
+// know; every later packet between them, Data and Leave, starts with it, so packets of an earlier
+// visit or from a stranger who knows the session id have no effect.
+// Data belongs to a NetConnection, which numbers, acknowledges and resends the reliable messages,
+// splits long ones, and delivers them in order. Unreliable messages are sent once, and one that
+// arrives after a newer one is dropped. Data for a session its receiver is not in is answered with
+// Leave, so nobody stays in a session that is gone.
 using System;
 using System.Collections.Generic;
 
@@ -22,12 +26,14 @@ namespace Microsoft.Xna.Framework.Net
     internal static class NetTransport
     {
         internal const long Millisecond = 10000, Second = 1000 * Millisecond;
-        private const uint Magic = 0x314E4D43;      // "CMN1" as written
+        private const uint Magic = 0x324E4D43;      // "CMN2" as written
+        private const int MaxPerPoll = 500;         // packets; more wait for the next frame
         private static readonly byte[] buffer = new byte[2048];
         private static readonly PacketReader reader = new PacketReader();
         private static readonly PacketWriter writer = new PacketWriter();
         private static readonly NetPacket packet = new NetPacket();
         private static uint random;
+        private static int left;
         internal static float Loss;      // NetworkSession.SimulatedPacketLoss
 
         internal static bool Open() { return Native.NetOpen() != 0; }
@@ -62,11 +68,22 @@ namespace Microsoft.Xna.Framework.Net
             Native.NetBroadcast(data, data.Length);
         }
 
+        internal static void SendLeave(uint ip, int port, uint session, uint token)
+        {
+            PacketWriter w = Begin(NetPacketType.Leave, session);
+            w.Write(token);
+            Send(ip, port, w);
+        }
+
+        /// <summary>Call before a loop of Receive: a flood of packets must not hold the game.</summary>
+        internal static void BeginPoll() { left = MaxPerPoll; }
+
         /// <summary>The next packet of this protocol, or null.</summary>
         internal static NetPacket Receive()
         {
-            while (true)
+            while (left > 0)
             {
+                left--;
                 uint ip;
                 int port;
                 int n = Native.NetReceive(buffer, out ip, out port);
@@ -81,6 +98,7 @@ namespace Microsoft.Xna.Framework.Net
                 packet.Reader = reader;
                 return packet;
             }
+            return null;
         }
     }
 
@@ -107,13 +125,15 @@ namespace Microsoft.Xna.Framework.Net
             internal bool Last;
             internal long Sent;
             internal int Tries;
+            internal bool Again;      // send at once
         }
 
         internal readonly uint Ip;
         internal readonly int Port;
         internal readonly byte Machine;
-        internal uint Nonce;          // host: the Join this connection answered
+        internal readonly uint Token;      // from the Join packet
         internal byte[] Accepted;     // host: the answer, for when it was lost
+        internal bool Heard;          // it has sent something since it joined
         internal long LastReceived = Native.Ticks();
 
         private readonly uint session;
@@ -122,22 +142,27 @@ namespace Microsoft.Xna.Framework.Net
         private readonly Queue<NetMessage> messages = new Queue<NetMessage>();
         private readonly PacketWriter assembling = new PacketWriter();
         private int nextReliable, nextUnreliable, expected, lastUnreliable = -1;
-        private bool mustAcknowledge;
+        private bool mustAcknowledge, skipping;
         private long lastSent;
         private long roundtrip = 50 * NetTransport.Millisecond;
 
-        internal NetConnection(uint ip, int port, byte machine, uint session)
+        internal NetConnection(uint ip, int port, byte machine, uint session, uint token)
         {
             Ip = ip;
             Port = port;
             Machine = machine;
             this.session = session;
+            Token = token;
         }
+
+        /// <summary>Not acknowledged, so a few copies.</summary>
+        internal void SendLeave() { for (int n = 0; n < 3; n++) NetTransport.SendLeave(Ip, Port, session, Token); }
 
         internal NetMessage NextMessage() { return messages.Count > 0 ? messages.Dequeue() : null; }
 
         internal void SendReliable(byte[] message)
         {
+            if (message.Length > MaxMessage) throw new NetworkException("Message too long.");
             int offset = 0;
             do
             {
@@ -163,6 +188,7 @@ namespace Microsoft.Xna.Framework.Net
         {
             p.Sent = now;
             p.Tries++;
+            p.Again = false;
             SendPart(p.Last ? PartReliableLast : PartReliable, p.Number, p.Message, p.Offset, p.Length, now);
         }
 
@@ -171,6 +197,7 @@ namespace Microsoft.Xna.Framework.Net
             uint ahead = 0;
             for (int i = 0; i < 32; i++) if (early[(expected + 1 + i) % ReceiveWindow] != null) ahead |= 1u << i;
             PacketWriter w = NetTransport.Begin(NetPacketType.Data, session);
+            w.Write(Token);
             w.Write(expected);
             w.Write(ahead);
             w.Write(kind);
@@ -181,6 +208,7 @@ namespace Microsoft.Xna.Framework.Net
             mustAcknowledge = false;
         }
 
+        /// <summary>A Data packet, after the token.</summary>
         internal void Receive(NetPacket p)
         {
             PacketReader r = p.Reader;
@@ -189,8 +217,12 @@ namespace Microsoft.Xna.Framework.Net
             byte kind = r.ReadByte();
             int number = r.ReadInt32();
             long now = Native.Ticks();
-            LastReceived = now;
             Acknowledge(acknowledged, ahead, now);
+            // It was silent (loading a level) and its receive buffer overflowed: do not wait for the timers.
+            if (now - LastReceived > NetTransport.Second)
+                for (int i = 0; i < unacknowledged.Count && i < SendWindow; i++) unacknowledged[i].Again = true;
+            LastReceived = now;
+            Heard = true;
             if (kind == PartNone) return;
             byte[] data = r.ReadBytes(r.Length - r.Position);
 
@@ -212,11 +244,12 @@ namespace Microsoft.Xna.Framework.Net
             {
                 early[expected % ReceiveWindow] = null;
                 expected++;
-                if (assembling.Length + part.Message.Length > MaxMessage) throw new NetworkException("Message too long.");
-                assembling.Write(part.Message);
+                if (assembling.Length + part.Message.Length > MaxMessage) skipping = true;      // no such message is ever sent
+                if (!skipping) assembling.Write(part.Message);
                 if (!part.Last) continue;
-                Deliver(assembling.ToArray(), true);
+                if (!skipping) Deliver(assembling.ToArray(), true);
                 assembling.Reset();
+                skipping = false;
             }
         }
 
@@ -230,14 +263,20 @@ namespace Microsoft.Xna.Framework.Net
 
         private void Acknowledge(int next, uint ahead, long now)
         {
+            if (next < 0 || next > nextReliable) return;
             for (int i = 0; i < unacknowledged.Count && i < SendWindow; )
             {
                 Part p = unacknowledged[i];
                 int bit = p.Number - next - 1;
-                if (p.Number >= next && (bit < 0 || bit > 31 || (ahead & (1u << bit)) == 0)) { i++; continue; }
-                if (p.Tries == 1) roundtrip += (now - p.Sent - roundtrip) / 8;
+                if (p.Tries == 0 || (p.Number >= next && (bit < 0 || bit > 31 || (ahead & (1u << bit)) == 0))) { i++; continue; }
+                if (p.Tries == 1) roundtrip += (Math.Min(now - p.Sent, NetTransport.Second) - roundtrip) / 8;
                 unacknowledged.RemoveAt(i);
             }
+            // what is missing although later parts arrived was lost
+            int newest = next;
+            for (int bit = 0; bit < 32; bit++) if ((ahead & (1u << bit)) != 0) newest = next + 1 + bit;
+            for (int i = 0; i < unacknowledged.Count && i < SendWindow && unacknowledged[i].Number < newest; i++)
+                if (now - unacknowledged[i].Sent > roundtrip) unacknowledged[i].Again = true;
         }
 
         internal void Update(long now)
@@ -247,7 +286,7 @@ namespace Microsoft.Xna.Framework.Net
             for (int i = 0; i < unacknowledged.Count && i < SendWindow; i++)
             {
                 Part p = unacknowledged[i];
-                if (p.Tries == 0 || now - p.Sent > wait * Math.Min(p.Tries, 4)) Transmit(p, now);
+                if (p.Tries == 0 || p.Again || now - p.Sent > wait * Math.Min(p.Tries, 4)) Transmit(p, now);
             }
             if (mustAcknowledge || now - lastSent > KeepAlive) SendPart(PartNone, 0, null, 0, 0, now);
         }

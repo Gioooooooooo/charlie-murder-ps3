@@ -4,6 +4,7 @@
 // read. Invitations are not supported: joining one fails with NetworkNotAvailableException.
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Microsoft.Xna.Framework.GamerServices;
 
 namespace Microsoft.Xna.Framework.Net
@@ -40,19 +41,25 @@ namespace Microsoft.Xna.Framework.Net
     internal sealed class FindOperation : NetworkOperation
     {
         private const long RepeatEvery = 250 * NetTransport.Millisecond, GiveUpAfter = 1250 * NetTransport.Millisecond;
+        private const long WaitForOther = 1000 * NetTransport.Millisecond, LongestWait = 8 * NetTransport.Second;
+        private const int MaxFound = 32;
         internal readonly List<AvailableNetworkSession> Found = new List<AvailableNetworkSession>();
         internal readonly bool Online;
         private readonly NetworkSessionProperties search;
         private readonly List<SignedInGamer> gamers;
         private readonly uint id = NetTransport.NewId();
         private readonly long started = Native.Ticks();
-        private long lastSent;
+        private long lastSent, giveUp;
 
         internal FindOperation(NetworkSessionProperties search, List<SignedInGamer> gamers, AsyncCallback callback) : base(callback)
         {
             this.search = search;
             this.gamers = gamers;
             Online = NetTransport.Open();
+            giveUp = started + GiveUpAfter;
+            if (!Online) return;
+            NetTransport.BeginPoll();
+            while (NetTransport.Receive() != null) { }      // whatever arrived while nobody was listening
         }
 
         protected override bool Step()
@@ -60,12 +67,17 @@ namespace Microsoft.Xna.Framework.Net
             if (!Online) return true;
             long now = Native.Ticks();
             NetPacket p;
+            NetTransport.BeginPoll();
             while ((p = NetTransport.Receive()) != null)
             {
-                if (p.Type != NetPacketType.Found || p.Id != id) continue;
-                try { Add(p, now); } catch (Exception) { }
+                try
+                {
+                    if (p.Type == NetPacketType.Found && p.Id == id) Add(p, now);
+                    else if (p.Type == NetPacketType.Find && p.Id < id) WaitFor(p, now);
+                }
+                catch (Exception) { }
             }
-            if (now - started > GiveUpAfter) return true;
+            if (now > giveUp) return true;
             if (lastSent == 0 || now - lastSent > RepeatEvery)
             {
                 // a second round in case a packet was lost, then whatever answered is enough
@@ -79,8 +91,21 @@ namespace Microsoft.Xna.Framework.Net
             return false;
         }
 
+        /// <summary>
+        /// Two machines search at the same time: if both gave up, both would host and wait for the other.
+        /// The one with the higher number keeps searching until the other one has had time to host.
+        /// </summary>
+        private void WaitFor(NetPacket p, long now)
+        {
+            p.Reader.ReadInt64();
+            NetworkSessionProperties other = NetworkSessionProperties.Read(p.Reader);
+            if (!other.Matches(search) || !search.Matches(other)) return;
+            giveUp = Math.Min(Math.Max(giveUp, now + WaitForOther), started + LongestWait);
+        }
+
         private void Add(NetPacket p, long now)
         {
+            if (Found.Count >= MaxFound) return;
             AvailableNetworkSession s = new AvailableNetworkSession();
             s.Ip = p.Ip;
             s.Port = p.Port;
@@ -114,6 +139,7 @@ namespace Microsoft.Xna.Framework.Net
             if (!NetTransport.Open()) return true;
             long now = Native.Ticks();
             NetPacket p;
+            NetTransport.BeginPoll();
             while ((p = NetTransport.Receive()) != null)
             {
                 if (p.Id != target.SessionId || p.Ip != target.Ip || p.Port != target.Port) continue;
@@ -121,12 +147,17 @@ namespace Microsoft.Xna.Framework.Net
                 try
                 {
                     if (p.Reader.ReadUInt32() != nonce) continue;
-                    if (p.Type == NetPacketType.Accept) Session = new NetworkSession(target, p.Reader);
+                    if (p.Type == NetPacketType.Accept) Session = new NetworkSession(target, nonce, p.Reader);
                 }
                 catch (Exception) { continue; }
                 return true;
             }
-            if (now - started > GiveUpAfter) return true;
+            if (now - started > GiveUpAfter)
+            {
+                // the host may only be busy, and would let this machine in later
+                for (int n = 0; n < 3; n++) NetTransport.SendLeave(target.Ip, target.Port, target.SessionId, nonce);
+                return true;
+            }
             if (lastSent == 0 || now - lastSent > RepeatEvery)
             {
                 lastSent = now;
@@ -148,6 +179,8 @@ namespace Microsoft.Xna.Framework.Net
     {
         internal const byte HostMachine = 1;
         private const long Timeout = 30 * NetTransport.Second;      // loading a level stops the game loop for seconds
+        private const long NeverHeardTimeout = 8 * NetTransport.Second;      // longer than a JoinOperation lasts
+        private const int MaxTag = 20, MaxPlayersPerMachine = 4;
 
         // messages inside a connection
         private const byte MsgGameData = 1, MsgJoined = 2, MsgLeft = 3, MsgState = 4, MsgAddGamer = 5;
@@ -158,12 +191,15 @@ namespace Microsoft.Xna.Framework.Net
             internal ChangeKind Kind;
             internal NetworkGamer Gamer;
             internal NetworkSessionEndReason Reason;
+            internal bool Waited;
         }
 
         private readonly List<NetworkGamer> all = new List<NetworkGamer>(), remote = new List<NetworkGamer>();
         private readonly List<LocalNetworkGamer> local = new List<LocalNetworkGamer>();
         private readonly GamerCollection<NetworkGamer> allGamers, remoteGamers;
         private readonly GamerCollection<LocalNetworkGamer> localGamers;
+        private static readonly GamerCollection<NetworkGamer> nobody = new GamerCollection<NetworkGamer>(new List<NetworkGamer>());
+        private readonly Thread gameThread = Thread.CurrentThread;
         private readonly List<NetworkGamer> roster = new List<NetworkGamer>();      // all, plus those whose GamerJoined is still to come
         private readonly List<NetworkMachine> machines = new List<NetworkMachine>();
         private readonly List<NetConnection> connections = new List<NetConnection>();
@@ -176,6 +212,9 @@ namespace Microsoft.Xna.Framework.Net
         private NetworkSessionState state = NetworkSessionState.Lobby;
         private byte nextGamer = 1, nextMachine = HostMachine + 1;
         private bool disposed, created;
+        private readonly uint[] goneTokens = new uint[16];      // host: visits that are over
+        private int goneCount, badPackets;
+        private long lastUpdate = Native.Ticks();
         private static NetworkSession current;
         private EventHandler<GamerJoinedEventArgs> gamerJoined;
         private float simulatedLoss;
@@ -207,7 +246,6 @@ namespace Microsoft.Xna.Framework.Net
             this.maxGamers = maxGamers;
             this.properties = properties;
             AllowJoinInProgress = true;
-            current = this;
         }
 
         /// <summary>The program is ending: tell the other machines instead of letting them time out.</summary>
@@ -220,18 +258,21 @@ namespace Microsoft.Xna.Framework.Net
             for (int i = 0; i < gamers.Count; i++)
                 AddToRoster(NewGamerId(), HostMachine, (byte)gamers[i].PlayerIndex, UniqueTag(gamers[i].Gamertag));
             created = true;
+            current = this;
             Native.Log("net: hosting session on port " + Native.NetPort().ToString());
         }
 
         /// <summary>Joined another machine's session: the host's Accept packet, after the nonce.</summary>
-        internal NetworkSession(AvailableNetworkSession target, PacketReader r)
+        internal NetworkSession(AvailableNetworkSession target, uint token, PacketReader r)
             : this(false, target.SessionId, r.ReadByte(), r.ReadByte(), target.Properties)
         {
-            state = (NetworkSessionState)r.ReadByte();
-            connections.Add(new NetConnection(target.Ip, target.Port, HostMachine, id));
+            state = ReadState(r);
+            connections.Add(new NetConnection(target.Ip, target.Port, HostMachine, id, token));
             int count = r.ReadByte();
             for (int i = 0; i < count; i++) ReadGamer(r);
+            if (local.Count == 0) throw new NetworkException("The host left this machine out.");
             created = true;
+            current = this;
             Native.Log("net: joined the session of " + target.Host + " as machine " + machineId.ToString());
         }
 
@@ -317,6 +358,10 @@ namespace Microsoft.Xna.Framework.Net
 
         public void StartGame() { SetState(NetworkSessionState.Playing); }
         public void EndGame() { SetState(NetworkSessionState.Lobby); }
+        private static NetworkSessionState ReadState(PacketReader r)
+        {
+            return r.ReadByte() == (byte)NetworkSessionState.Playing ? NetworkSessionState.Playing : NetworkSessionState.Lobby;
+        }
         private void SetState(NetworkSessionState s)
         {
             if (!host) throw new InvalidOperationException("Only the host can start or end the game.");
@@ -349,19 +394,27 @@ namespace Microsoft.Xna.Framework.Net
         public void Update()
         {
             if (disposed) return;
+            // while this machine was loading it could not listen: that time does not count as the others' silence
+            long now = Native.Ticks(), away = now - lastUpdate;
+            if (away > NetTransport.Second)
+                for (int i = 0; i < connections.Count; i++) connections[i].LastReceived += away;
+            lastUpdate = now;
+
             NetPacket p;
+            NetTransport.BeginPoll();
             while ((p = NetTransport.Receive()) != null)
             {
                 // a damaged or foreign packet must not end the session
-                try { Handle(p); } catch (Exception e) { Native.Log("net: bad packet: " + e.Message); }
+                try { Handle(p); } catch (Exception e) { LogBad("packet", e); }
             }
-            long now = Native.Ticks();
+            now = Native.Ticks();
             for (int i = connections.Count - 1; i >= 0; i--)
             {
                 NetConnection c = connections[i];
                 c.Update(now);
-                if (now - c.LastReceived <= Timeout) continue;
+                if (now - c.LastReceived <= (c.Heard || !host ? Timeout : NeverHeardTimeout)) continue;
                 Native.Log("net: machine " + c.Machine.ToString() + " timed out");
+                c.SendLeave();
                 if (host) RemoveMachine(c); else End(NetworkSessionEndReason.Disconnected);
             }
             RaiseChanges();
@@ -371,8 +424,7 @@ namespace Microsoft.Xna.Framework.Net
         {
             if (disposed) return;
             disposed = true;
-            for (int i = 0; i < connections.Count; i++)
-                for (int n = 0; n < 3; n++) NetTransport.Send(connections[i].Ip, connections[i].Port, NetTransport.Begin(NetPacketType.Leave, id));
+            for (int i = 0; i < connections.Count; i++) connections[i].SendLeave();
             connections.Clear();
             state = NetworkSessionState.Ended;
             NetTransport.Loss = 0f;
@@ -381,40 +433,66 @@ namespace Microsoft.Xna.Framework.Net
 
         // ---- packets
 
+        private void LogBad(string what, Exception e)
+        {
+            if (++badPackets <= 20) Native.Log("net: bad " + what + ": " + e.Message);
+        }
+
+        private NetConnection ConnectionAt(uint ip, int port)
+        {
+            for (int i = 0; i < connections.Count; i++) if (connections[i].Ip == ip && connections[i].Port == port) return connections[i];
+            return null;
+        }
+
         private void Handle(NetPacket p)
         {
             if (p.Type == NetPacketType.Find) { if (host) AnswerFind(p); return; }
-            if (p.Id != id) return;
-            if (p.Type == NetPacketType.Join) { if (host) AnswerJoin(p); return; }
+            if (p.Type == NetPacketType.Join) { if (host && p.Id == id) AnswerJoin(p); return; }
+            if (p.Type != NetPacketType.Data && p.Type != NetPacketType.Leave) return;
 
-            NetConnection c = null;
-            for (int i = 0; i < connections.Count; i++) if (connections[i].Ip == p.Ip && connections[i].Port == p.Port) c = connections[i];
-            if (c == null) return;
+            uint token = p.Reader.ReadUInt32();
+            NetConnection c = p.Id == id ? ConnectionAt(p.Ip, p.Port) : null;
+            if (c == null || c.Token != token)
+            {
+                if (p.Type == NetPacketType.Data) NetTransport.SendLeave(p.Ip, p.Port, p.Id, token);
+                else if (p.Id == id) Forget(token);      // its Join may still be on the way
+                return;
+            }
             if (p.Type == NetPacketType.Leave)
             {
                 if (host) RemoveMachine(c); else End(NetworkSessionEndReason.HostEndedSession);
                 return;
             }
-            if (p.Type != NetPacketType.Data) return;
             c.Receive(p);
             NetMessage m;
             while ((m = c.NextMessage()) != null)
             {
-                try { HandleMessage(c, m); } catch (Exception e) { Native.Log("net: bad message: " + e.Message); }
+                try { HandleMessage(c, m); } catch (Exception e) { LogBad("message", e); }
             }
         }
 
-        private bool CanJoin(int count)
+        private bool CanJoin(int count, int present)
         {
-            return roster.Count + count <= maxGamers && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
+            return present + count <= maxGamers && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
+        }
+
+        private void Forget(uint token) { goneTokens[goneCount++ % goneTokens.Length] = token; }
+        private bool IsGone(uint token)
+        {
+            for (int i = 0; i < goneTokens.Length && i < goneCount; i++) if (goneTokens[i] == token) return true;
+            return false;
         }
 
         private void AnswerFind(NetPacket p)
         {
             long sent = p.Reader.ReadInt64();
-            if (!properties.Matches(NetworkSessionProperties.Read(p.Reader)) || !CanJoin(1)) return;
+            // players of a program that was restarted there do not keep it out of a full session
+            int present = roster.Count;
+            NetConnection old = ConnectionAt(p.Ip, p.Port);
+            for (int i = 0; old != null && i < roster.Count; i++) if (roster[i].Machine.Id == old.Machine) present--;
+            if (!properties.Matches(NetworkSessionProperties.Read(p.Reader)) || !CanJoin(1, present)) return;
             // a private game is one whose free slots are all reserved for invited players
-            if (roster.Count >= maxGamers - PrivateGamerSlots) return;
+            if (present >= maxGamers - PrivateGamerSlots) return;
             PacketWriter w = NetTransport.Begin(NetPacketType.Found, p.Id);
             w.Write(sent);
             w.Write(id);
@@ -427,18 +505,16 @@ namespace Microsoft.Xna.Framework.Net
         private void AnswerJoin(NetPacket p)
         {
             uint nonce = p.Reader.ReadUInt32();
-            for (int i = 0; i < connections.Count; i++)
-            {
-                if (connections[i].Ip != p.Ip || connections[i].Port != p.Port) continue;
-                if (connections[i].Nonce == nonce) { NetTransport.SendRaw(p.Ip, p.Port, connections[i].Accepted); return; }
-                RemoveMachine(connections[i]);      // the program there was restarted
-                break;
-            }
+            NetConnection old = ConnectionAt(p.Ip, p.Port);
+            if (old != null && old.Token == nonce) { NetTransport.SendRaw(p.Ip, p.Port, old.Accepted); return; }
+            if (IsGone(nonce)) return;      // a copy that took longer than the player's whole visit
             int count = p.Reader.ReadByte();
+            if (count < 1 || count > MaxPlayersPerMachine) throw new NetworkException("Invalid number of players.");
             byte[] players = new byte[count];
             string[] tags = new string[count];
             for (int i = 0; i < count; i++) { players[i] = p.Reader.ReadByte(); tags[i] = CheckTag(p.Reader.ReadString()); }
-            if (count < 1 || !CanJoin(count))
+            if (old != null) RemoveMachine(old);      // the program there was restarted
+            if (!CanJoin(count, roster.Count))
             {
                 PacketWriter no = NetTransport.Begin(NetPacketType.Refuse, id);
                 no.Write(nonce);
@@ -457,8 +533,7 @@ namespace Microsoft.Xna.Framework.Net
             w.Write((byte)state);
             w.Write((byte)roster.Count);
             for (int i = 0; i < roster.Count; i++) WriteGamer(w, roster[i]);
-            NetConnection c = new NetConnection(p.Ip, p.Port, machine, id);
-            c.Nonce = nonce;
+            NetConnection c = new NetConnection(p.Ip, p.Port, machine, id, nonce);
             c.Accepted = w.ToArray();
             connections.Add(c);
             NetTransport.SendRaw(p.Ip, p.Port, c.Accepted);
@@ -479,12 +554,13 @@ namespace Microsoft.Xna.Framework.Net
                 if (data[0] != MsgAddGamer) return;
                 byte player = r.ReadByte();
                 string tag = CheckTag(r.ReadString());
+                for (int i = 0; i < roster.Count; i++) if (roster[i].Machine.Id == c.Machine && roster[i].Player == player) return;
                 if (roster.Count < maxGamers) TellOthers(GamerMessage(AddToRoster(NewGamerId(), c.Machine, player, UniqueTag(tag))));
                 return;
             }
             if (data[0] == MsgJoined) ReadGamer(r);
             else if (data[0] == MsgLeft) RemoveGamer(InRoster(r.ReadByte()));
-            else if (data[0] == MsgState) StateChanged((NetworkSessionState)r.ReadByte());
+            else if (data[0] == MsgState) StateChanged(ReadState(r));
         }
 
         private void HandleGameData(NetConnection c, NetMessage m)
@@ -522,7 +598,7 @@ namespace Microsoft.Xna.Framework.Net
 
         private static string CheckTag(string tag)
         {
-            if (tag.Length == 0 || tag.Length > 20) throw new NetworkException("Invalid gamertag.");
+            if (tag.Length == 0 || tag.Length > MaxTag) throw new NetworkException("Invalid gamertag.");
             for (int i = 0; i < tag.Length; i++) if (tag[i] < ' ' || tag[i] > '~') throw new NetworkException("Invalid gamertag.");
             return tag;
         }
@@ -535,7 +611,8 @@ namespace Microsoft.Xna.Framework.Net
                 bool used = false;
                 for (int i = 0; i < roster.Count; i++) if (roster[i].Gamertag == t) used = true;
                 if (!used) return t;
-                t = tag + " " + n.ToString();
+                string number = " " + n.ToString();
+                t = tag.Substring(0, Math.Min(tag.Length, MaxTag - number.Length)) + number;
             }
         }
 
@@ -615,6 +692,7 @@ namespace Microsoft.Xna.Framework.Net
         private void RemoveMachine(NetConnection c)
         {
             connections.Remove(c);
+            Forget(c.Token);
             for (int i = roster.Count - 1; i >= 0; i--)
             {
                 NetworkGamer g = roster[i];
@@ -647,7 +725,19 @@ namespace Microsoft.Xna.Framework.Net
         private void RaiseChanges()
         {
             int waiting = changes.Count;
-            while (waiting-- > 0 && !disposed) Raise(changes.Dequeue());
+            while (waiting-- > 0 && !disposed)
+            {
+                // The game reads its data after Update. Data that came before a player joined knows nothing of
+                // that player, so it is read first: after a stall both are here at once.
+                Change c = changes.Peek();
+                if (c.Kind == ChangeKind.Joined && !c.Waited && HasData()) { c.Waited = true; return; }
+                Raise(changes.Dequeue());
+            }
+        }
+        private bool HasData()
+        {
+            for (int i = 0; i < local.Count; i++) if (local[i].HasData) return true;
+            return false;
         }
 
         private void Raise(Change c)
@@ -678,7 +768,12 @@ namespace Microsoft.Xna.Framework.Net
         }
 
         public GamerCollection<NetworkGamer> AllGamers { get { return allGamers; } }
-        public GamerCollection<NetworkGamer> RemoteGamers { get { return remoteGamers; } }
+        /// <summary>
+        /// Empty on any other thread than the game's. The runtime runs a thread to its end inside Start, so a
+        /// loader thread that waits until every remote player has reported would wait for ever: the reports
+        /// arrive in Update, which cannot run meanwhile. Nobody to wait for lets it finish.
+        /// </summary>
+        public GamerCollection<NetworkGamer> RemoteGamers { get { return Thread.CurrentThread == gameThread ? remoteGamers : nobody; } }
         public GamerCollection<LocalNetworkGamer> LocalGamers { get { return localGamers; } }
         public bool IsDisposed { get { return disposed; } }
         public bool IsHost { get { return host; } }

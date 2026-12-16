@@ -8,7 +8,7 @@ using Microsoft.Xna.Framework.GamerServices;
 
 namespace Microsoft.Xna.Framework.Net
 {
-    public enum NetworkSessionState { Creating = 0, Lobby = 1, Playing = 2, Ended = 3 }
+    public enum NetworkSessionState { Lobby = 0, Playing = 1, Ended = 2 }      // games compare with these numbers
     public enum NetworkSessionType { Local = 0, SystemLink = 1, PlayerMatch = 2, Ranked = 3 }
     [Flags] public enum SendDataOptions { None = 0, Reliable = 1, InOrder = 2, ReliableInOrder = 3, Chat = 4 }
     public enum NetworkSessionEndReason { ClientSignedOut = 0, HostEndedSession = 1, RemovedByHost = 2, Disconnected = 3 }
@@ -63,6 +63,7 @@ namespace Microsoft.Xna.Framework.Net
         }
         public SignedInGamer SignedInGamer { get { return signedInGamer; } }
 
+        internal bool HasData { get { return senders.Count > 0; } }
         internal void Deliver(byte[] payload, NetworkGamer sender) { data.Enqueue(payload); senders.Enqueue(sender); }
 
         public bool IsDataAvailable
@@ -84,14 +85,15 @@ namespace Microsoft.Xna.Framework.Net
         public void SendData(PacketWriter writer, SendDataOptions options, NetworkGamer recipient)
         {
             if (recipient == null) throw new ArgumentNullException("recipient");
-            session.SendGameData(this, recipient, writer.ToArray(), options);
+            byte[] payload = writer.ToArray();
             writer.Reset();
+            session.SendGameData(this, recipient, payload, options);
         }
         public void SendData(PacketWriter writer, SendDataOptions options)
         {
             byte[] payload = writer.ToArray();
-            for (int i = 0; i < session.AllGamers.Count; i++) session.SendGameData(this, session.AllGamers[i], payload, options);
             writer.Reset();
+            for (int i = 0; i < session.AllGamers.Count; i++) session.SendGameData(this, session.AllGamers[i], payload, options);
         }
         public void SendPartyInvites() { }
     }
@@ -103,6 +105,8 @@ namespace Microsoft.Xna.Framework.Net
         PacketReader(MemoryStream ms) : base(ms) { this.ms = ms; }
         public int Length { get { return (int)ms.Length; } }
         public int Position { get { return (int)ms.Position; } set { ms.Position = value; } }
+        /// <summary>At most what is there: a string's length may be any number in a damaged packet.</summary>
+        public override byte[] ReadBytes(int count) { return base.ReadBytes(Math.Min(count, Math.Max(0, Length - Position))); }
         internal void Load(byte[] data) { Load(data, data.Length); }
         internal void Load(byte[] data, int length)
         {
