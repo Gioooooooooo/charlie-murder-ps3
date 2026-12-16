@@ -330,17 +330,23 @@ void xna_platform_init(void)
         snprintf(lp, sizeof(lp), "%scm_log.txt", cil_io_root());
         cil_platform_set_log_file(lp);
     }
+    /* first line of the log before anything that can fail on a console */
+    logf_("xna: title folder \"%s\", main thread stack %u KB\n", cil_io_root(),
+          (unsigned)(cil_platform_main_stack_size() / 1024));
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, sysutil_cb, NULL);
     ioPadInit(7);
-    xbox_pad_init();
+    logf_("xna: starting the Xbox pad driver\n");
+    logf_("xna: Xbox pad driver -> %d\n", xbox_pad_init());   /* the game runs without it too */
 #elif defined(_WIN32)
     {
         extern void xna_pc_install_crash_handler(void);
         xna_pc_install_crash_handler();
     }
 #endif
+#if !defined(__PPU__)
     logf_("xna: title folder \"%s\", main thread stack %u KB\n", cil_io_root(),
           (unsigned)(cil_platform_main_stack_size() / 1024));
+#endif
     load_automation();
 }
 

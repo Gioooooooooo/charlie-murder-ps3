@@ -25,8 +25,11 @@
 #include <ppu-types.h>
 #include <usb/usb.h>
 #include <io/pad.h>
+#include <sysmodule/sysmodule.h>
 
 #include "xbox_pad.h"
+#include "platform/cil_platform.h"
+#include <stdarg.h>
 
 #define MAX_XBOX_PADS  4
 
@@ -71,6 +74,21 @@ typedef struct {
 
 static xbox_dev g_devs[MAX_XBOX_PADS];
 static int g_usb_inited;
+static int g_usb_module_loaded;   /* by us, so ours to unload */
+
+/* stdout and the run log (cm_log.txt): on a retail console only the log can be read */
+static void pad_log(const char *fmt, ...)
+{
+    char line[160];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof(line)) n = (int)sizeof(line) - 1;
+    cil_platform_write(1, line, (size_t)n);
+    cil_platform_flush();
+}
 static int g_count;
 
 /* find a free slot */
@@ -280,7 +298,7 @@ static s32 xbox_attach(s32 dev_id)
     /* register virtual pad — this makes the system see a new controller */
     d->pad_handle = ioPadLddRegisterController();
     if (d->pad_handle < 0) {
-        printf("xbox_pad: ioPadLddRegisterController failed (%d)\n", d->pad_handle);
+        pad_log("xbox_pad: ioPadLddRegisterController failed (%d)\n", d->pad_handle);
         usbFreeMemory(d->buf);
         usbClosePipe(d->pipe_in);
         return USB_ATTACH_FAILED;
@@ -292,7 +310,7 @@ static s32 xbox_attach(s32 dev_id)
     g_count++;
 
     s32 port = ioPadLddGetPortNo(d->pad_handle);
-    printf("xbox_pad: attached %s controller (dev %d) as pad port %d\n",
+    pad_log("xbox_pad: attached %s controller (dev %d) as pad port %d\n",
            d->is_xbone ? "Xbox One" : "Xbox 360", dev_id, port);
 
     /* start reading input reports */
@@ -308,7 +326,7 @@ static s32 xbox_detach(s32 dev_id)
     xbox_dev *d = slot_by_dev(dev_id);
     if (!d) return USB_DETACH_FAILED;
 
-    printf("xbox_pad: detached dev %d\n", dev_id);
+    pad_log("xbox_pad: detached dev %d\n", dev_id);
     d->detached = 1;
 
     if (d->pad_handle >= 0) {
@@ -345,9 +363,19 @@ int xbox_pad_init(void)
     }
     g_count = 0;
 
-    s32 ret = usbInit();
+    /* Without this module a console has no libusbd and usbInit jumps to an unset address.
+       RPCS3 always has it, so the missing call does not show there. */
+    s32 ret = sysModuleLoad(SYSMODULE_USB);
+    if (ret == SYSMODULE_OK)
+        g_usb_module_loaded = 1;
+    else if (ret != (s32)SYSMODULE_ERR_DUPLICATE) {
+        pad_log("xbox_pad: loading the USB module failed (0x%08x)\n", (unsigned)ret);
+        return -1;
+    }
+
+    ret = usbInit();
     if (ret != 0 && ret != (s32)USB_ERR_ALREADY_INITIALIZED) {
-        printf("xbox_pad: usbInit failed (0x%08x)\n", ret);
+        pad_log("xbox_pad: usbInit failed (0x%08x)\n", ret);
         return -1;
     }
     g_usb_inited = 1;
@@ -355,7 +383,7 @@ int xbox_pad_init(void)
     /* register for Xbox 360 wired controller */
     ret = usbRegisterExtraLdd(&g_xbox360_ops, XBOX360_VID, XBOX360_PID);
     if (ret != 0)
-        printf("xbox_pad: register Xbox 360 failed (0x%08x)\n", ret);
+        pad_log("xbox_pad: register Xbox 360 failed (0x%08x)\n", ret);
 
     /* register for Xbox One controller variants */
     usbRegisterExtraLdd(&g_xbox360_ops, XBONE_VID, XBONE_PID_V1);
@@ -364,7 +392,7 @@ int xbox_pad_init(void)
     usbRegisterExtraLdd(&g_xbox360_ops, XBONE_VID, XBONE_PID_V4);
     usbRegisterExtraLdd(&g_xbox360_ops, XBONE_VID, XBONE_PID_V5);
 
-    printf("xbox_pad: driver initialized, waiting for controllers\n");
+    pad_log("xbox_pad: driver initialized, waiting for controllers\n");
     return 0;
 }
 
@@ -380,6 +408,10 @@ void xbox_pad_shutdown(void)
     if (g_usb_inited) {
         usbEnd();
         g_usb_inited = 0;
+    }
+    if (g_usb_module_loaded) {
+        sysModuleUnload(SYSMODULE_USB);
+        g_usb_module_loaded = 0;
     }
 }
 
