@@ -8,7 +8,8 @@ and no Microsoft runtime.**
 > together with the replacement BCL and XNA layer, runs on a PC (OpenGL) and as a native PS3
 > program in RPCS3: logos, title screen, menus, character select and the first level, at
 > 60 fps, with the game's pixel shaders translated from Xenos microcode. Sound is silent and
-> nothing has run on a real PS3. See [docs/BOOT.md](docs/BOOT.md). Every number in this
+> nothing has run on a real PS3. See [docs/BOOT.md](docs/BOOT.md) and, for frame rates and
+> screenshots in RPCS3, [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Every number in this
 > README comes from a tool in this repository run on the retail package. Nothing here is an
 > estimate.
 
@@ -49,6 +50,7 @@ and no Microsoft runtime.**
 | Whole game linked | 178/178 TypeRefs and 747/747 MemberRef rows bound against the corlib and the XNA layer; 8,985 methods compiled to C | [BOOT.md](docs/BOOT.md) |
 | PC boot | logos, title screen, menus, character select and the first level at 60 fps (MSVC `/O2`, OpenGL) | [BOOT.md](docs/BOOT.md#results) |
 | PS3 boot in RPCS3 | the same sequence as a PSL1GHT `EBOOT.BIN` (interpreter PPU); 60 fps on the title screen | [BOOT.md](docs/BOOT.md#ps3-in-rpcs3-interpreter-ppu-vulkan) |
+| RPCS3 benchmarks | LLVM PPU recompiler, Vulkan, i5-1235U + Iris Xe: 59.3 / 59.7 / 57.1 fps average over the menus, the opening level and the first street level (9,000 frames); screenshots with RPCS3's performance overlay | [BENCHMARKS.md](docs/BENCHMARKS.md) |
 
 ---
 

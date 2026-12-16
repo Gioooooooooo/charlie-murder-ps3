@@ -1,0 +1,23 @@
+# RPCS3 per-boot config override for benchmark runs (docs/BENCHMARKS.md):
+# rpcs3-game-llvm.yml plus RPCS3's performance overlay at its highest detail level
+# (frame rate, frame time, host PPU/SPU/RSX thread load, guest RSX load, both graphs).
+#   rpcs3.exe --no-gui --config ps3\rpcs3-game-bench.yml <rpcs3>\dev_hdd0\game\CMUR00001\USRDIR\EBOOT.BIN
+Core:
+  PPU Decoder: Recompiler (LLVM)
+  LLVM Precompilation: false
+Video:
+  Shader Mode: Async Recompiler (multi-threaded)
+  Write Color Buffers: true
+  Performance Overlay:
+    Enabled: true
+    Enable Framerate Graph: true
+    Enable Frametime Graph: true
+    Detail level: High
+    Framerate graph detail level: All
+    Frametime graph detail level: All
+    Metrics update interval (ms): 350
+    Font size (px): 14
+    Position: Top Left
+    Opacity (%): 80
+Log:
+  sys_tty: Trace
