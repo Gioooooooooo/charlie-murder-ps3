@@ -9,6 +9,7 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 | --- | --- |
 | `xna/Xna/NetworkSession.cs` | Creating, finding and joining sessions; the player list; events |
 | `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
+| `xna/Xna/NetRules.cs` | Which game messages a player may send; scores and bans |
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
 | `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3 |
 
@@ -37,6 +38,8 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
   game never catches. While others are (or just were) in the session, the XNA layer drops that message and
   goes on. The host removes a player who keeps sending such messages; if the game goes on failing without
   a message to blame, the session ends. Any other exception still ends the program.
+* A machine that joins has to be heard within 3 seconds and to send game data within a minute, or its
+  place is free again. At most 2 machines of one address can be waiting to be heard.
 * A player who acknowledges nothing is dropped before the resend queue fills the memory.
 * File names that contain a NUL or lead out of the title folder with `..` cannot be opened.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
@@ -44,6 +47,36 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 
 Subscribing to `GamerJoined` calls the handler for every player already in the session, as in XNA.
 The game depends on this.
+
+## What players may send
+
+`NetRules` reads every packet of game data before the game does. The host checks what it receives and
+what it passes on; a client checks what reaches it.
+
+* Messages that only the host sends are accepted from the host only, and a player speaks for his own
+  character only. Numbers that the game uses to look something up must exist; names and flags have a
+  limited length and alphabet; a session can add at most 128 new flags to a saved game.
+* A message that breaks a rule is taken out of its packet and the rest is delivered. If a message cannot
+  be read, the packet ends there, because messages carry no length.
+* Each bad packet adds to the machine's score (4 for what the unmodified game cannot send, 1 for a damaged
+  packet or far too many of them), and each second takes 1 away. At 80 the host removes the machine and
+  refuses its address for the rest of the session; a client leaves a host that gets there.
+* What is only implausible (health, money, level or experience that jumps, actions far from the
+  character, and the like) is logged and let through.
+* The rules also read what the own game sends. A complaint there means that a rule is wrong.
+
+| Log line | Meaning |
+| --- | --- |
+| `net: rules: OWN ...` | a rule does not fit the unmodified game: please report it |
+| `net: rules: removed, no fault of the player: ...` | the game would have misread it; does not count |
+| `net: rules: watch: <name>: ...` | implausible, let through |
+| `net: rules: machine N dropped: ...` / `CHEATING: ...` | taken out, with the score so far |
+| `net: rules: machine N REMOVED and banned for this session` | on the host |
+| `net: rules: LEAVING, the host breaks the rules` | on a client |
+
+The checks run on each player's own machine, so a modified program can do to itself what it likes: each
+machine decides about its own character's health, position, money and items. A ban goes by address until
+there are accounts (`NetIdentity` is the place for an account id).
 
 ## Not done
 
@@ -57,6 +90,8 @@ The game depends on this.
 `python tests/netplay/run_tests.py` compiles the session layer through cil2c and runs 2 to 4 simulated
 machines in virtual time: lost, repeated, delayed and reordered packets, stalls of 25 s and more,
 quitting, crashing, rejoining, simultaneous searches and hostile packets. It needs no game files.
+`RulesTests.cs` tests the rules with messages it writes itself: each kind from honest and dishonest
+players, shortened and random packets, rates, and sessions with a cheating client or host.
 With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
 `python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 

@@ -144,6 +144,7 @@ namespace Microsoft.Xna.Framework.Net
         internal bool Heard;          // it has sent something since it joined
         internal bool Stuck;          // it goes on sending but does not acknowledge: drop it before the memory is full
         internal long LastReceived = Native.Ticks();
+        internal readonly long Created = Native.Ticks();
 
         private readonly uint session;
         private readonly List<Part> unacknowledged = new List<Part>();

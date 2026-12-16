@@ -16,11 +16,13 @@ namespace Microsoft.Xna.Framework
         internal static Node Node;      // the machine whose code is running
         internal static int LogLines;
         internal static bool Verbose;
+        internal static List<string> Kept;      // what was logged, for a test that looks at it
         internal static long Ticks() { return World.Now; }
         internal static void SleepMicroseconds(int us) { World.Now += us * 10L; }
         internal static void Log(string message)
         {
             LogLines++;
+            if (Kept != null) Kept.Add(message);
             if (Verbose) Console.WriteLine("    [" + (World.Now / 10000).ToString() + " ms] " + (Node == null ? "" : Node.Name + ": ") + message);
         }
         internal static int NetOpen() { return 1; }
@@ -88,6 +90,7 @@ namespace Microsoft.Xna.Framework
             BytesSent = PacketsSent = 0;
             Filter = null;
             Native.Node = null;
+            NetRules.Enabled = false;      // these machines do not speak the game's language; RulesTests.cs does
         }
 
         internal static void Send(uint fromIp, int fromPort, uint toIp, int toPort, byte[] data, int length)
@@ -188,6 +191,7 @@ namespace Microsoft.Xna.Framework
         private int frame;
         private readonly PacketReader reader = new PacketReader();
         private readonly PacketWriter writer = new PacketWriter();
+        internal Action<Node> Game;        // a test's own game: it reads and sends in every frame
 
         internal Node(string name)
         {
@@ -312,6 +316,7 @@ namespace Microsoft.Xna.Framework
             try { Receive(); }
             catch (Exception e) { if (NetworkSession.Recover(e)) Recovered++; else Fail("the game ended: " + e.Message); }
             if (Traffic) SendTraffic();
+            if (Game != null) Game(this);
         }
         /// <summary>A message that the game answers with an exception it does not catch.</summary>
         internal void SendBadIndex(int index)
@@ -353,6 +358,7 @@ namespace Microsoft.Xna.Framework
 
         private void Receive()
         {
+            if (Game != null) return;      // it reads for itself
             LocalNetworkGamer me = Session.LocalGamers[0];
             while (me.IsDataAvailable)
             {

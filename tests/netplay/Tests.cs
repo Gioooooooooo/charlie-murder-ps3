@@ -11,13 +11,13 @@ namespace Microsoft.Xna.Framework
     internal static class Tests
     {
         private static int failures;
-        private static void Check(bool ok, string what)
+        internal static void Check(bool ok, string what)
         {
             if (ok) return;
             failures++;
             Console.WriteLine("  FAIL: " + what);
         }
-        private static void Note(string s) { Console.WriteLine("  " + s); }
+        internal static void Note(string s) { Console.WriteLine("  " + s); }
         private static string T(int n) { return n.ToString(); }
         private static string T(long n) { return n.ToString(); }
 
@@ -67,6 +67,7 @@ namespace Microsoft.Xna.Framework
             Add("hostile_host", HostileHost);
             Add("tokens_cannot_be_predicted", Tokens);
             Add("hostile_file_names", FileNames);
+            RulesTests.AddTo(Add);
             if (args.Length == 0) { for (int i = 0; i < names.Count; i++) Console.WriteLine(names[i]); return 0; }
             Native.Verbose = args.Length > 1;
             for (int i = 0; i < names.Count; i++) if (names[i] == args[0]) { actions[i](); return failures == 0 ? 0 : 1; }
@@ -87,7 +88,7 @@ namespace Microsoft.Xna.Framework
         }
 
         /// <summary>A lobby: the first machine hosts, the others find and join it one after the other.</summary>
-        private static Node[] Lobby(int players, int seed)
+        internal static Node[] Lobby(int players, int seed)
         {
             World.Reset(seed);
             Node[] n = new Node[players];
@@ -103,7 +104,7 @@ namespace Microsoft.Xna.Framework
             CheckTogether(n, players);
             return n;
         }
-        private static void CheckTogether(Node[] n, int players)
+        internal static void CheckTogether(Node[] n, int players)
         {
             string host = null;
             for (int i = 0; i < n.Length; i++)

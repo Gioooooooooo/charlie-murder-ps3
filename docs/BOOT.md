@@ -89,7 +89,7 @@ do not matter. Native work goes through `[RuntimeImport]` to `xna/native/xna_nat
 | `Input.cs` | `GamePad`, `GamePadState` and friends with XNA's `Buttons` values; dead zones (`IndependentAxes`, XInput's thresholds) and the trigger threshold are applied as XNA does. |
 | `Audio.cs` | Silent XACT: `AudioEngine`, `SoundBank`, `WaveBank`, `Cue`, `AudioCategory`. A played cue reports `IsPlaying` for 120 `AudioEngine.Update` calls (about 2 s) and then stops, so code that waits for a cue keeps going. |
 | `GamerServices.cs` | One local profile, "Player", signed in on `PlayerIndex.One` and allowed to play online (the name comes from `<title>/player_name.txt`); `Guide` never visible; full version (not trial); leaderboards empty; achievements logged. |
-| `Net.cs`, `NetworkSession.cs`, `NetTransport.cs` | Multiplayer sessions over the local network ([NETPLAY.md](NETPLAY.md)). |
+| `Net.cs`, `NetworkSession.cs`, `NetTransport.cs`, `NetRules.cs` | Multiplayer sessions over the local network ([NETPLAY.md](NETPLAY.md)). |
 | `Storage.cs` | One storage device; a container is a folder under `<title>/save`. |
 
 ### Native side (`xna/native`)
