@@ -153,14 +153,14 @@ namespace Microsoft.Xna.Framework.Net
         internal int Port;
         internal uint SessionId;
         internal QualityOfService Quality;
-        internal string Host;
-        internal int Gamers;
+        internal byte[] SessionKey, Room;
         internal NetworkSessionProperties Properties;
         internal List<SignedInGamer> Joining;      // who searched; they are the ones who join
         internal AvailableNetworkSession() { }
         public QualityOfService QualityOfService { get { return Quality; } }
-        public string HostGamertag { get { return Host; } }
-        public int CurrentGamerCount { get { return Gamers; } }
+        // Not known before joining: the answer to a search is not encrypted, so it names nobody.
+        public string HostGamertag { get { return ""; } }
+        public int CurrentGamerCount { get { return 1; } }
         public NetworkSessionProperties SessionProperties { get { return Properties; } }
     }
 

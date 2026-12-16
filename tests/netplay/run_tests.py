@@ -6,7 +6,8 @@ Netplay tests: the session layer (xna/Xna/Net*.cs, NetworkSession.cs) on a simul
 
 The XNA layer's network sources, the simulated machines (Simulation.cs) and the tests (Tests.cs) are
 compiled with csc against the cil2c corlib, translated to C by cil2c and built with MSVC, so the
-tests run the same corlib and runtime as the game. Every test is one process: a crash or a hang fails
+tests run the same corlib and runtime as the game. The cryptography is the game's, too; test_crypto.c
+checks the library against published vectors. Every test is one process: a crash or a hang fails
 only that test. --asan builds the program and the runtime with AddressSanitizer, so that memory that is
 read or written out of bounds also fails the test. --source tests another copy of xna/Xna (for example an older revision).
 No game code or data is used. Needs the .NET 9 SDK, Python 3.8+ and Visual Studio 2022 (C++).
@@ -19,6 +20,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+NATIVE = REPO / "xna" / "native"
 sys.path.insert(0, str(REPO / "tests" / "cil2c"))
 import run_tests as cil2c_tests  # noqa: E402
 
@@ -40,12 +42,17 @@ def build(work, source, asan):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     dll = out / "netplay.dll"
-    src = [source / n for n in ("Net.cs", "NetTransport.cs", "NetworkSession.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs"]
+    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetworkSession.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs"]
     must(cil2c_tests.run(["dotnet", str(csc), "-nologo", "-nostdlib", "-noconfig", "-target:exe", "-langversion:12", "-optimize+", "-warn:0",
                           "-runtimemetadataversion:v4.0.30319", f"-r:{corlib}", f"-out:{dll}"] + [str(s) for s in src]), "csc")
-    must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), str(dll), str(corlib)]), "cil2c")
-    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{REPO / 'runtime'}", str(out / "netplay.c")] + objs +
+    must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), "--include", "xna_crypto.h", str(dll), str(corlib)]), "cil2c")
+    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{REPO / 'runtime'}", f"/I{NATIVE}", f"/I{NATIVE / 'monocypher'}", str(out / "netplay.c"),
+                          str(NATIVE / "xna_crypto.c"), str(NATIVE / "monocypher" / "monocypher.c")] + objs +
                          [f"/Fe{out / 'netplay.exe'}", f"/Fo{out}\\", "/link", "/STACK:8388608"], env=env, cwd=out), "cl")
+
+
+    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{NATIVE / 'monocypher'}", str(HERE / "test_crypto.c"),
+                          str(NATIVE / "monocypher" / "monocypher.c"), f"/Fe{out / 'test_crypto.exe'}", f"/Fo{out}\\"], env=env, cwd=out), "cl (test_crypto)")
 
 
 def main():
@@ -65,10 +72,13 @@ def main():
     exe = str(work / "netplay" / "netplay.exe")
     env = cil2c_tests.msvc_env()[0] if a.asan else None      # the sanitizer's DLL is in the compiler's folder
     names = [n for n in subprocess.run([exe], capture_output=True, text=True, env=env).stdout.split() if a.filter in n]
+    if a.filter in "crypto_library_vectors":
+        names.append("crypto_library_vectors")
     failed = 0
     for n in names:
+        cmd = [str(work / "netplay" / "test_crypto.exe")] if n == "crypto_library_vectors" else [exe, n]
         try:
-            p = subprocess.run([exe, n] + (["-v"] if a.v else []), capture_output=True, text=True, timeout=a.timeout, env=env, cwd=work / "netplay")
+            p = subprocess.run(cmd + (["-v"] if a.v else []), capture_output=True, text=True, timeout=a.timeout, env=env, cwd=work / "netplay")
             ok, text = p.returncode == 0, (p.stdout + p.stderr).rstrip()
             if not ok and "FAIL" not in text:
                 text += f"\n  FAIL: the process ended with code {p.returncode & 0xFFFFFFFF:#x}"

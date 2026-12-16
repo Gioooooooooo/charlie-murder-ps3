@@ -24,7 +24,8 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_net_open")] internal static extern int NetOpen();
         [RuntimeImport("xna_net_close")] internal static extern void NetClose();
         [RuntimeImport("xna_net_port")] internal static extern int NetPort();
-        [RuntimeImport("xna_net_random")] internal static extern uint NetRandom();
+        [RuntimeImport("xna_net_random")] internal static extern int NetRandom(byte[] buffer);      // 0 = the system has none
+        [RuntimeImport("xna_net_install_key")] internal static extern int NetInstallKey(byte[] key);
         [RuntimeImport("xna_net_send")] internal static extern void NetSend(uint ip, int port, byte[] data, int length);
         [RuntimeImport("xna_net_broadcast")] internal static extern void NetBroadcast(byte[] data, int length);
         [RuntimeImport("xna_net_receive")] internal static extern int NetReceive(byte[] buffer, out uint ip, out int port);

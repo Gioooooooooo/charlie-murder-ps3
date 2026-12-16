@@ -6,7 +6,7 @@
 #   generated/         cil2c --split output: game.h, game_data.c, game_NN.c (derived from the
 #                      game: never in the repository)
 #   runtime/           copy of runtime/ (+ platform/)
-#   xna/               copy of xna/native/xna_native.[ch]
+#   xna/               copy of xna/native/*.[ch] and xna/native/monocypher/*.[ch]
 #   cmgfx/             copy of xna/native/rsx (+ shaders/)
 #   audio/             copy of xna/native/audio (XACT runtime, mixer, libaudio output)
 #   source/            this directory's source/ (process parameters)

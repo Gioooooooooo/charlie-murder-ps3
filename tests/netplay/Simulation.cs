@@ -25,7 +25,13 @@ namespace Microsoft.Xna.Framework
         }
         internal static int NetOpen() { return 1; }
         internal static int NetPort() { return Node.Port; }
-        internal static uint NetRandom() { return (uint)World.SystemRandom.Next(1, int.MaxValue); }
+        internal static int NetRandom(byte[] buffer)
+        {
+            if (World.NoRandom) return 0;
+            for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)World.SystemRandom.Next(256);
+            return 1;
+        }
+        internal static int NetInstallKey(byte[] key) { Array.Copy(Node.InstallKey, key, 32); return 1; }
         internal static string NetPlayerName() { return "Player"; }
         internal static void NetSend(uint ip, int port, byte[] data, int length) { World.Send(Node.Ip, Node.Port, ip, port, data, length); }
         internal static void NetBroadcast(byte[] data, int length)
@@ -74,6 +80,7 @@ namespace Microsoft.Xna.Framework
         internal static int Loss, Duplicate, MaxDelayMs;      // percent, percent, milliseconds
         internal static int ReceiveBuffer;                    // bytes; a full buffer drops what arrives
         internal static int BytesSent, PacketsSent;
+        internal static bool NoRandom;                         // the system's generator fails
         internal static Func<Packet, bool> Filter;             // false = drop
 
         internal static void Reset(int seed)
@@ -87,6 +94,7 @@ namespace Microsoft.Xna.Framework
             ReceiveBuffer = 65536;
             BytesSent = PacketsSent = 0;
             Filter = null;
+            NoRandom = false;
             Native.Node = null;
         }
 
@@ -171,6 +179,8 @@ namespace Microsoft.Xna.Framework
         internal int InboxBytes, Overflowed;
         internal byte[] Flood;
         internal int FloodReads;
+        internal readonly byte[] InstallKey = new byte[32];      // on its disk
+        internal byte[] Room;                                    // the key of a private game
 
         internal NetworkSession Session;
         internal int State;
@@ -183,7 +193,7 @@ namespace Microsoft.Xna.Framework
         private readonly int[] table = new int[4];
         internal NetworkSessionEndReason EndReason;
         private IAsyncResult operation;
-        private AvailableNetworkSessionCollection available;
+        internal AvailableNetworkSessionCollection available;
         private long probing;
         private int frame;
         private readonly PacketReader reader = new PacketReader();
@@ -193,6 +203,7 @@ namespace Microsoft.Xna.Framework
         {
             Name = name;
             Ip = 0x0A000001u + (uint)World.Nodes.Count;
+            for (int i = 0; i < 32; i++) InstallKey[i] = (byte)World.SystemRandom.Next(256);
             World.Nodes.Add(this);
         }
 
@@ -217,6 +228,7 @@ namespace Microsoft.Xna.Framework
         {
             Native.Node = this;
             Leave();
+            NetCrypto.SetRoomKey(Room);
             operation = NetworkSession.BeginFind(NetworkSessionType.PlayerMatch, Gamers(), Properties(), null, null);
             State = Finding;
             Native.Node = null;
@@ -226,6 +238,7 @@ namespace Microsoft.Xna.Framework
             Node before = Native.Node;
             Native.Node = this;
             Leave();
+            NetCrypto.SetRoomKey(Room);
             Enter(NetworkSession.EndCreate(NetworkSession.BeginCreate(NetworkSessionType.PlayerMatch, Gamers(), 4, 0, Properties(), null, null)), Hosting);
             Session.AllowJoinInProgress = false;
             Native.Node = before;

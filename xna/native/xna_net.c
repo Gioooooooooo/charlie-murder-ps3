@@ -168,22 +168,56 @@ void xna_net_close(void)
 
 int32_t xna_net_port(void) { return g_port; }
 
-/* Session ids and the tokens that prove who a player is: from the system's generator, because the
-   numbers of a simple one can be worked out from those it has already sent. 0 = not available. */
-uint32_t xna_net_random(void)
+static int system_random(uint8_t* p, size_t n)
 {
-    int tries;
-    for (tries = 0; tries < 8; tries++) {
 #if defined(__PPU__)
-        uint32_t v = 0;
-        if (sysGetRandomNumber(&v, sizeof(v)) != 0) return 0;
+    return sysGetRandomNumber(p, n) == 0;
 #else
+    size_t i;
+    for (i = 0; i < n; i += sizeof(unsigned int)) {
         unsigned int v = 0;
+        size_t k = n - i < sizeof(v) ? n - i : sizeof(v);
         if (rand_s(&v) != 0) return 0;
-#endif
-        if (v) return v;
+        memcpy(p + i, &v, k);
     }
-    return 0;
+    return 1;
+#endif
+}
+
+/* Keys, session ids and tokens: fills the array from the system's generator. 0 = it failed, and nothing
+   may take its place. */
+int32_t xna_net_random(cil_array* buf)
+{
+    if (!buf || buf->length < 1 || buf->length > 256) return 0;
+    return system_random((uint8_t*)CIL_ARRAY_DATA(buf), (size_t)buf->length);
+}
+
+/* 32 random bytes that stay the same when the program starts again (NetCrypto.GoneProof), in
+   <title>/net_install.bin. If the disk cannot keep them they last as long as the program, and the other
+   players notice a restart by the time limit only. */
+int32_t xna_net_install_key(cil_array* key)
+{
+    static uint8_t k[32];
+    static int ready;
+    if (!key || key->length != (int32_t)sizeof(k)) return 0;
+    if (!ready) {
+        char path[1100];
+        FILE* f;
+        size_t i, n = 0;
+        int any = 0;
+        snprintf(path, sizeof(path), "%snet_install.bin", cil_io_root());
+        f = fopen(path, "rb");
+        if (f) { n = fread(k, 1, sizeof(k), f); fclose(f); }
+        for (i = 0; i < n; i++) any |= k[i];
+        if (n != sizeof(k) || !any) {
+            if (!system_random(k, sizeof(k))) return 0;
+            f = fopen(path, "wb");
+            if (f) { fwrite(k, 1, sizeof(k), f); fclose(f); }
+        }
+        ready = 1;
+    }
+    memcpy(CIL_ARRAY_DATA(key), k, sizeof(k));
+    return 1;
 }
 
 static void send_to(uint32_t ip, int port, const void* data, int len)

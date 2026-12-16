@@ -9,8 +9,10 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 | --- | --- |
 | `xna/Xna/NetworkSession.cs` | Creating, finding and joining sessions; the player list; events |
 | `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
+| `xna/Xna/NetCrypto.cs` | Encryption: key exchange, keys of a connection, room key |
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
-| `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3 |
+| `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3; the system's random numbers |
+| `xna/native/xna_crypto.c`, `xna/native/monocypher/` | Monocypher 4.0.2, unmodified, and the calls into it |
 
 ## How it works
 
@@ -24,10 +26,8 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 * Loading a level blocks the game loop, so a silent player is only dropped after 30 seconds. Time in
   which a machine was itself loading does not count against the others.
 * Two machines that search at the same moment agree on who hosts: one keeps searching a little longer.
-* Packets start with `CMN2`. Builds from before this format (`CMN1`) cannot see newer ones.
-* The random number in a player's Join packet is part of every later packet. It keeps packets of an
-  earlier visit apart and stops a stranger who knows only the session id. It is not encryption:
-  someone who can read the traffic can forge it.
+* Packets start with `CMN3` and are encrypted: see below. Builds with the formats before it (`CMN1`,
+  `CMN2`) cannot see newer ones.
 * Before a new group of levels opens, the game's loader thread waits for the other players. Threads run
   inside `Thread.Start`, so while it waits, each question it asks (`RemoteGamers`) first runs one frame
   of the game: the network goes on and the game's own "Waiting" screen is drawn. The wait ends when
@@ -45,6 +45,72 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 Subscribing to `GamerJoined` calls the handler for every player already in the session, as in XNA.
 The game depends on this.
 
+## Encryption
+
+| Packet | Readable on the network | Encrypted |
+| --- | --- | --- |
+| Find, Found | search number, session id, game mode (the session's properties), the host's public key | |
+| Join, Accept | session id, a random token, a fresh public key | names, player list, state |
+| Data, Leave | session id, token, packet number | everything else |
+| Refuse, Address, Cancel, Gone | session id, token, and 16 bytes that prove something | |
+
+Find and Found no longer contain the host's name, the number of players or the sender's clock, so
+`HostGamertag` is empty until one has joined; this game does not show it.
+
+**Keys.** Found carries the session's X25519 public key S, Join a fresh one C, and Accept a fresh one H. That
+is why the names in Join can be encrypted without another round trip. Two keys, one for each direction, come
+from keyed BLAKE2b over both shared secrets (C with S, C with H), S, the whole Join, the clear part of Accept (which
+contain C, H, the session id and the token) and the name `CMN3 data`; the hash's key is the room key. Every later
+packet is sealed with XChaCha20-Poly1305. Its nonce is the packet's number, a 64-bit counter that is never used
+twice; the clear part is authenticated with it. The receiver takes each number once, and nothing older than the
+last 1024. A packet that fails changes nothing, not even the time of the last sign of life. The secrets are wiped
+when the connection, the Join or the session ends.
+
+**Room key.** 32 random bytes that both sides know (`NetCrypto.SetRoomKey`). It is all zero in an open LAN game.
+With a room key, the host answers only searches that prove it, and a Join must prove it before the host does a
+key exchange or reserves a place; otherwise the answer is the same Refuse as from a full session. Nothing
+sets it yet: CellLink will. It must be random, not a password, because who records a Join could try out short ones.
+
+**Random numbers** come from the system only (`rand_s`, `sysGetRandomNumber`). If it has none, creating,
+searching and joining fail as without a network, with a line in the log.
+
+What this protects against, for anybody on the same network who is not in the session:
+
+* Reading names or anything of the game. Recorded traffic stays unreadable later, too: the keys no longer exist.
+  (The names in a Join depend on the session's key, which exists until the session ends.)
+* Changing, repeating, reflecting or inventing packets, and removing a player: Leave is sealed like the rest, and a
+  Join that only claims to come from a player's address does not replace him. The host asks for a cookie first,
+  which goes to the real address.
+
+What it does not:
+
+* **Without a room key nobody knows who is at the other end.** Key exchange stops listening, not an impostor.
+  Someone who can change the traffic between two machines (ARP spoofing on a LAN, for example) while one joins can
+  replace the public key in Found, hold a session with each side, and then read and change everything. Anybody can
+  also host a game or join one under any name. With a room key, only those who have it can do any of this. Nobody
+  can get into a connection that was made before he came.
+* A player in the session is trusted with what the session sends him. Encryption does not stop a changed game.
+  The host reads and passes on everything.
+* Addresses, the number, size and time of packets, and who plays with whom stay visible. Names are padded
+  so that the size of Join says nothing and that of Accept little.
+* Somebody who can block packets can always prevent or end a game. He can also delay a Join. A flood uses up the
+  8 Joins that a host looks at in a second, and in an open game strangers can take free places for 8 seconds.
+* A copied search of a room can be repeated by a stranger to see that the room still exists.
+
+A restarted host has lost its keys but must tell its old clients that the session is gone. It says so with Gone and
+a value that only it can make, from 32 random bytes in `net_install.bin` in the title folder; the clients got
+the value, encrypted, when they joined. Deleting the file is harmless. Who copies a title folder should leave it
+out: with the file one can end the sessions of that host for the others.
+
+**Cost.** 28 bytes a packet more than `CMN2` (largest packet: 1154 bytes, 1182 with IP and UDP). A host does three X25519
+operations for each Join, a client four. Compiled for the PS3, one X25519 is 1.17 million instructions with
+220,000 multiplications, so about 1 to 2 ms; a host does at most 2 Joins in a frame and 8 in a second, and Joins without
+a valid proof, searches and malformed packets cost none. A packet of 300 bytes takes 13,000 instructions and one of 1100 bytes
+34,000, some 5 to 20 microseconds. The times are estimates from the instruction counts, not measured on a PS3.
+
+Monocypher is from github.com/LoupVaillant/Monocypher, tag 4.0.2, commit
+`0d85f98c9d9b0227e42cf795cb527dff372b40a4`; `xna_crypto.c` has the SHA-256 of its files.
+
 ## Not done
 
 * Invitations, and play over the internet. Private games (Custom Match) never answer a search, so
@@ -56,7 +122,8 @@ The game depends on this.
 
 `python tests/netplay/run_tests.py` compiles the session layer through cil2c and runs 2 to 4 simulated
 machines in virtual time: lost, repeated, delayed and reordered packets, stalls of 25 s and more,
-quitting, crashing, rejoining, simultaneous searches and hostile packets. It needs no game files.
+quitting, crashing, rejoining, simultaneous searches, hostile packets and attacks on the encryption. It runs the
+real Monocypher, which it also checks against published test vectors. It needs no game files.
 With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
 `python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 
