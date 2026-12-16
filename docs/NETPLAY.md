@@ -26,8 +26,11 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 * The random number in a player's Join packet is part of every later packet. It keeps packets of an
   earlier visit apart and stops a stranger who knows only the session id. It is not encryption:
   someone who can read the traffic can forge it.
-* The loader thread does not wait for the other players (threads run inside `Thread.Start`, so it
-  would wait for ever); the machine that has loaded first plays on and the others catch up.
+* Before a new group of levels opens, the game's loader thread waits for the other players. Threads run
+  inside `Thread.Start`, so while it waits, each question it asks (`RemoteGamers`) first runs one frame
+  of the game: the network goes on and the game's own "Waiting" screen is drawn. The wait ends when
+  everyone has reported, when the session is over, when a player has evidently been playing for 5
+  seconds, or after the game's own limit of 20 seconds.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
   up to 16 letters, digits, spaces or underscores. Equal names get a number.
 
@@ -65,5 +68,9 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | Two copies of the PS3 build in RPCS3: join, pick characters, play the first scene, one leaves | works, 35 to 59 fps with both running |
 | Four PC copies (`CMN2`): join, pick characters, play the first scene and into the street, three leave | works, all screens agree |
 | Three PC copies (`CMN2`) with 15% packet loss, the same route | works |
-| Going from one load group to another online (for example from the street to the bar) | only the simulated loader thread was tested |
+| Two PC copies, street to bar and back twice, started by the host and by the client, also with 15% packet loss (level changes requested by a test hook, not by walking to the door) | works, same map, players and enemies on both |
+| The same with one machine 8 s slower to load, host or client | the other shows "Waiting", then both continue |
+| The same with a 3 s hiccup of the client during the fade | works; the client waits about 5 s longer |
+| The host quits while the client is still loading | the client gets the "session no longer available" message |
+| World map to another area, then to the bar (hook) | works |
 | Real PS3s | not tried yet |
