@@ -16,6 +16,8 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 
 * UDP, the first free port of 3174 to 3177, so several copies can run on one PC. Searching is a
   broadcast to all four ports.
+  On Windows the port is taken exclusively: RPCS3 binds to one address, and could otherwise share
+  the port with a PC copy and receive its packets.
 * Clients only talk to the host, which passes game data on to the other clients.
 * Reliable messages are numbered, acknowledged and resent. Other messages are sent once, and one
   that arrives late is dropped.
@@ -65,5 +67,7 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | Two copies of the PS3 build in RPCS3: join, pick characters, play the first scene, one leaves | works, 35 to 59 fps with both running |
 | Four PC copies (`CMN2`): join, pick characters, play the first scene and into the street, three leave | works, all screens agree |
 | Three PC copies (`CMN2`) with 15% packet loss, the same route | works |
-| Going from one load group to another online (for example from the street to the bar) | only the simulated loader thread was tested |
+| Going from one load group to another online (first street to second street), started by a test hook that calls the game's own transition | works between a PC and RPCS3, both ways round |
+| PC build with the PS3 build in RPCS3 (little-endian with big-endian), each one hosting: join, pick characters, first fight, street | works, both screens agree; mostly 50 to 60 fps on the PC, 15 to 59 in RPCS3 beside it |
+| The same with 15% of the PC's packets lost, with every character's position logged on both sides | works; no player or enemy was ever on one side only |
 | Real PS3s | not tried yet |
