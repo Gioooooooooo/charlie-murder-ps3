@@ -70,4 +70,4 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | Going from one load group to another online (first street to second street), started by a test hook that calls the game's own transition | works between a PC and RPCS3, both ways round |
 | PC build with the PS3 build in RPCS3 (little-endian with big-endian), each one hosting: join, pick characters, first fight, street | works, both screens agree; mostly 50 to 60 fps on the PC, 15 to 59 in RPCS3 beside it |
 | The same with 15% of the PC's packets lost, with every character's position logged on both sides | works; no player or enemy was ever on one side only |
-| Real PS3s | not tried yet |
+| Two real PS3s (one CFW, one PS3HEN) and the PS3 build in RPCS3: join, pick characters, first scene, street | works for the 4 minutes played; mostly 55 to 60 fps on the consoles, short dips to 23 while players joined |
