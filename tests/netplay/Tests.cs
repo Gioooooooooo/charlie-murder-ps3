@@ -76,6 +76,9 @@ namespace Microsoft.Xna.Framework
             Add("crypto_reflection_and_other_sessions", WrongPlace);
             Add("crypto_forged_address", ForgedAddress);
             Add("crypto_forged_refusal", ForgedRefusal);
+            Add("crypto_copied_join", CopiedJoin);
+            Add("crypto_flushed_cancels", FlushedCancels);
+            Add("hostile_players_leave_no_memory", DroppedMemory);
             Add("crypto_room_key", RoomKey);
             Add("crypto_wrong_room_key", WrongRoomKey);
             Add("crypto_no_random_numbers", NoRandomNumbers);
@@ -719,21 +722,15 @@ namespace Microsoft.Xna.Framework
                 byte[] d = Joining(n[0], texts[i]).Join;
                 Inject(enemy, n[0], d);
                 World.Run(1100);
-                // the same from the program of a player in the session, which gets the cookie and answers
-                d = Joining(n[0], texts[i]).Join;
-                byte[] cookie = null;
-                World.Filter = delegate (Packet p) { if (p.Data[4] == 9 && p.ToIp == n[1].Ip) cookie = p.Data; return true; };
-                int joins = n[0].Session.joins;
-                Inject(n[1], n[0], d);
-                World.Run(100);
-                World.Filter = null;
-                Check(cookie != null && n[0].Session.joins == joins, "the host asks for the cookie first");
-                if (cookie == null) return;
-                d = Altered(d, 0, 0);
-                Array.Copy(cookie, 17, d, NetHandshake.CookieAt, 16);
-                n[0].Session.joins = 0;
-                Inject(n[1], n[0], d);
-                World.Run(100);
+                // the same with the address of a player in the session
+                Link(n[0], n[1]).Contested = 0;
+                for (int k = 0; k < 2; k++)
+                {
+                    n[0].Session.joins = 0;
+                    Inject(n[1], n[0], Joining(n[0], texts[i]).Join);
+                    World.Run(100);
+                    if (k == 0) World.Run(2000);
+                }
                 Check(n[0].Session.joins == 1, "the host has read it");
             }
             World.Run(500);
@@ -747,7 +744,7 @@ namespace Microsoft.Xna.Framework
             StartTraffic(n);
             Watch(n[0]);
             World.Run(500);
-            byte[][] floods = { new byte[40], Header(7, 60), Header(1, 2), Altered(Joining(n[0], JoinText(1, 0, "x")).Join, 50, 1), Header(8, 24), Header(10, 24) };
+            byte[][] floods = { new byte[40], Header(7, 60), Header(1, 2), Altered(Joining(n[0], JoinText(1, 0, "x")).Join, 50, 1), Header(8, 40), Header(9, 24) };
             floods[1][5] ^= 1;      // another session: answered with Gone
             for (int i = 0; i < floods.Length; i++)
             {
@@ -1208,7 +1205,7 @@ namespace Microsoft.Xna.Framework
                 for (int i = 0; i < 3; i++) secrets.Add(Letters(name[i].Substring(0, 5)));
                 // the traffic's bodies count up in steps of 7, from any number
                 for (int from = 0; from < 256; from++) { byte[] s = new byte[6]; for (int i = 0; i < 6; i++) s[i] = (byte)(from + 7 * i); secrets.Add(s); }
-                secrets.Add(new byte[17]);      // unreliable bodies and padding: zeros (a Join ends with 16, the empty cookie)
+                secrets.Add(new byte[17]);      // unreliable bodies and padding: zeros
                 if (key != null) secrets.Add(key);
                 int[] types = new int[12];
                 for (int i = 0; i < wire.Count; i++)
@@ -1305,7 +1302,7 @@ namespace Microsoft.Xna.Framework
                 joiner.QuickMatch();
                 World.RunUntil(delegate { return join != null; }, 5000);
                 byte[] first = join;
-                for (int i = 0; i < NetHandshake.CookieAt; i++)
+                for (int i = 0; i < NetHandshake.JoinSize; i++)
                 {
                     byte[] d = Altered(first, i, changes[c]);
                     World.Send(joiner.Ip, 1, host.Ip, host.Port, d, d.Length);
@@ -1455,14 +1452,14 @@ namespace Microsoft.Xna.Framework
             Node[] n = Lobby(3, 370);
             World.Run(2000);
             n[1].Stall(5000);
-            int before = n[0].Session.joins;
-            for (int i = 0; i < 50; i++)
+            for (int i = 0; i < 80; i++)
             {
                 Inject(n[1], n[0], Joining(n[0], JoinText(1, 0, "x")).Join);
                 World.Run(50);
+                if (i == 30) CheckTogether(new Node[] { n[0], n[2] }, 3);
             }
-            Check(n[0].Session.joins == before, "costs no key exchange");
-            World.Run(5000);
+            Check(n[1].State == Node.Client && Link(n[0], n[1]) != null, "the player stays");
+            World.Run(12000);      // an open game lets strangers in, also under this address; they are never heard
             CheckTogether(n, 3);
             StartTraffic(n);
             World.Run(500);
@@ -1477,7 +1474,7 @@ namespace Microsoft.Xna.Framework
             other.Host();
             Array.Copy(n[0].InstallKey, other.InstallKey, 32);      // a second program on the host's PC
             other.Port = 3175;
-            World.Filter = delegate (Packet p) { if (p.Data[4] == 10) gone.Add(p.Data); return true; };
+            World.Filter = delegate (Packet p) { if (p.Data[4] == 9) gone.Add(p.Data); return true; };
             Inject(n[1], other, real);                              // the attacker writes the player's address on it
             Inject(new Node("enemy"), n[0], real);
             Inject(n[1], n[0], Altered(real, 5, 1));
@@ -1493,11 +1490,148 @@ namespace Microsoft.Xna.Framework
             }
             byte[] zero = new byte[33];
             Array.Copy(real, zero, 17);
-            zero[4] = 10;
+            zero[4] = 9;
             Inject(n[0], n[1], zero);
             Inject(n[1], n[0], zero);
             World.Run(500);
             CheckTogether(new Node[] { n[0], n[1], n[2] }, 3);
+        }
+
+        private static void CopiedJoin()
+        {
+            for (int how = 0; how < 4; how++)
+            {
+                // a player restarts (how 0, 1) or is new (2, 3), and somebody who hears everything sends copies of
+                // his packets from his own address: the Join only, or everything, before the real ones arrive
+                World.Reset(420 + how);
+                Node host = new Node("host"), b = new Node("b"), c = new Node("c");
+                host.Room = b.Room = c.Room = NetCrypto.Random(32);
+                host.Host();
+                b.QuickMatch();
+                World.Run(3000);
+                if (how < 2)
+                {
+                    c.QuickMatch();
+                    World.Run(3000);
+                    c.Crash();
+                    World.Run(1000);
+                    c.Restart();
+                }
+                int copies = 0;
+                World.Filter = delegate (Packet p)
+                {
+                    if (p.FromIp != c.Ip || p.ToIp != host.Ip || (p.Data[4] != 3 && (how % 2 == 0 || p.Data[4] != 7))) return true;
+                    if (p.Data[4] == 7 && ++copies > 12) return true;
+                    Packet copy = new Packet();
+                    copy.FromIp = 0x0A0000FE;
+                    copy.FromPort = 5555;
+                    copy.ToIp = p.ToIp;
+                    copy.ToPort = p.ToPort;
+                    copy.Data = p.Data;
+                    World.Flying.Add(copy);
+                    return p.Data[4] != 3 || World.Random.Next(3) == 0;      // and most of the real Joins are lost
+                };
+                c.QuickMatch();
+                World.Run(9000);
+                Check(c.State == Node.Client, "the player gets in, " + T(how) + ", state " + T(c.State));
+                CheckTogether(new Node[] { host, b, c }, 3);
+                Node[] all = { host, b, c };
+                for (int i = 0; i < 3; i++) all[i].From.Clear();
+                for (int i = 0; i < 3; i++) all[i].SentReliable = all[i].SentUnreliable = 0;
+                if (c.State != Node.Client) return;
+                StartTraffic(all);
+                World.Run(2000);
+                CheckTraffic(all);
+                Check(Link(host, c) != null, "the host sends to the real address");
+            }
+
+            // copies of everything arrive first for a while, at the start or later; then they stop
+            for (int late = 0; late < 2; late++)
+                for (int most = 10; most <= 70; most += 30)
+                {
+                    World.Reset(424);
+                    Node a = new Node("a"), c = new Node("c");
+                    a.Host();
+                    c.QuickMatch();
+                    int copies = 0;
+                    a.Traffic = c.Traffic = most == 70;      // in a quiet lobby that many take longer than the time limit of 30 s
+                    if (late == 1) { World.Run(8000); Check(c.State == Node.Client, "joined"); }
+                    World.Filter = delegate (Packet p)
+                    {
+                        if (p.FromIp != c.Ip || p.Data[4] != 7 || ++copies > most) return true;
+                        World.Send(0x0A0000FE, 5555, p.ToIp, p.ToPort, p.Data, p.Data.Length);
+                        return true;
+                    };
+                    World.Run(60000);
+                    Check(copies > most && c.State == Node.Client && a.Players == 2 && Link(a, c) != null, T(most) + " copies that came first do not cost the player his place");
+                }
+
+            // a Join that the host never got, sent as a player of the room who is playing
+            World.Reset(430);
+            Node h = new Node("h"), victim = new Node("victim"), d = new Node("d");
+            h.Room = victim.Room = d.Room = NetCrypto.Random(32);
+            h.Host();
+            victim.QuickMatch();
+            World.Run(3000);
+            byte[] join = null;
+            World.Filter = delegate (Packet p) { if (p.Data[4] == 3) { join = p.Data; return false; } return true; };
+            d.QuickMatch();
+            World.RunUntil(delegate { return join != null; }, 5000);
+            for (int i = 0; i < 60; i++) { World.Filter = null; Inject(victim, h, join); World.Filter = delegate (Packet p) { return p.Data[4] != 3; }; World.Run(50); }
+            Check(victim.State == Node.Client && victim.Error.Length == 0, "the player stays");
+            World.Run(15000);
+            CheckTogether(new Node[] { h, victim }, 2);
+        }
+
+        private static void FlushedCancels()
+        {
+            World.Reset(440);
+            Node host = new Node("host"), c = new Node("c");
+            host.Room = c.Room = NetCrypto.Random(32);
+            byte[] join = null;
+            host.Host();
+            World.Filter = delegate (Packet p) { if (p.Data[4] == 3) { join = p.Data; return false; } return true; };
+            c.QuickMatch();
+            World.RunUntil(delegate { return c.State == Node.Failed; }, 12000);
+            World.Run(100);
+            World.Filter = null;
+            NetHosting h = host.Session.hosting;
+            for (int i = 0; i < 100; i++)
+            {
+                NetJoining j = NetJoining.Create(h.Session, h.SessionKey, NetCrypto.NoKey);
+                Inject(c, host, j.Cancel());
+            }
+            Inject(c, host, join);
+            World.Run(500);
+            Check(c.State == Node.Failed && host.Players == 1 && host.Session.joins == 0, "a Join that was taken back stays so");
+        }
+
+        private static void DroppedMemory()
+        {
+            Node[] n = Lobby(2, 450);
+            long before = GC.GetTotalMemory(true);
+            for (int round = 0; round < 5; round++)
+            {
+                Node bad = new Node("bad");
+                bad.QuickMatch();
+                World.Run(3000);
+                bool sending = false;
+                World.Filter = delegate (Packet p)
+                {
+                    if (p.FromIp != bad.Ip || p.Data[4] != 7 || sending) return true;
+                    sending = true;
+                    if (Link(bad, n[0]) != null) Inject(bad, n[0], Genuine(bad, n[0], new byte[13]));
+                    sending = false;
+                    return false;
+                };
+                for (int i = 0; i < 60 && n[0].Players == 3; i++) { n[1].SendReliable(200000); World.Run(300); }
+                Check(n[0].Players == 2, "dropped");
+                World.Filter = null;
+                bad.Crash();
+                World.Run(1000);
+            }
+            long used = GC.GetTotalMemory(true) - before;
+            Check(used < 12000000, "the memory in use grew by " + T(used / 1000000) + " MB after 5 dropped players");
         }
 
         private static void ForgedRefusal()
@@ -1508,17 +1642,44 @@ namespace Microsoft.Xna.Framework
             World.Filter = delegate (Packet p)
             {
                 if (p.Data[4] != 3 || p.FromIp != c.Ip) return true;
+                NetPacket join = new NetPacket();
+                join.Data = p.Data;
                 byte[] no = new byte[33];
                 Array.Copy(p.Data, no, 17);
                 no[4] = 5;
-                World.Send(host.Ip, host.Port, c.Ip, c.Port, no, 17);
-                no[4] = 9;       // and a cookie that nobody asked for
+                Array.Copy(NetHosting.Create(NetCrypto.NoKey).Refusal(join), 0, no, 17, 16);
                 World.Send(host.Ip, host.Port, c.Ip, c.Port, no, 33);
                 return true;
             };
             c.QuickMatch();
             World.Run(4000);
             Check(c.State == Node.Client && host.Players == 2, "a forged Refuse does not keep a player out");
+
+            // in a room nobody can forge it, also while the host is silent
+            World.Reset(381);
+            host = new Node("host");
+            c = new Node("c");
+            host.Room = c.Room = NetCrypto.Random(32);
+            byte[] real = null;
+            host.Host();
+            c.QuickMatch();
+            World.RunUntil(delegate { return c.State == Node.Joining; }, 5000);
+            host.Stall(2000);
+            World.Filter = delegate (Packet p)
+            {
+                if (p.Data[4] != 3 || real != null) return true;
+                real = p.Data;
+                NetPacket join = new NetPacket();
+                join.Data = p.Data;
+                byte[] no = new byte[33];
+                Array.Copy(p.Data, no, 17);
+                no[4] = 5;
+                Array.Copy(NetHosting.Create(NetCrypto.NoKey).Refusal(join), 0, no, 17, 16);
+                World.Send(host.Ip, host.Port, c.Ip, c.Port, no, 33);
+                return true;
+            };
+            World.Run(4000);
+            Check(real != null && c.State == Node.Client, "a Refuse from a stranger to the room does nothing");
         }
 
         private static void RoomKey()
@@ -1598,9 +1759,10 @@ namespace Microsoft.Xna.Framework
                 Check(c.State == Node.Failed && a.Players == 1 && a.Joined == 1, "refused, and no slot was reserved");
                 Check(a.Session.joins == 0, "and no key exchange was done");
                 Check(seen.Count > 0, "there is an answer");
-                for (int i = 0; i < seen.Count; i++) Check(seen[i][4] == 5 && seen[i].Length == 17, "the same answer in every case");
+                for (int i = 0; i < seen.Count; i++) Check(seen[i][4] == 5 && seen[i].Length == 33, "the same answer in every case");
             }
-            Check(took[0] == took[2] && took[1] == took[2], "after the same time: " + T(took[0]) + ", " + T(took[1]) + ", " + T(took[2]) + " ms");
+            // who has the key knows that the answer is genuine, the others wait for a better one
+            Check(took[2] < 1000 && took[0] < 6500 && took[0] == took[1], "took " + T(took[0]) + ", " + T(took[1]) + ", " + T(took[2]) + " ms");
         }
 
         private static void NoRandomNumbers()

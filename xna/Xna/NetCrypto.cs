@@ -114,15 +114,16 @@ namespace Microsoft.Xna.Framework.Net
         /// <summary>
         /// What a machine says after it was restarted and has lost its keys: it knows nothing of this session.
         /// Only it can make this, from a secret that it keeps on its disk, and it tells the other side the
-        /// value while the connection is set up. It is bound to the address of the other side and to this
-        /// program's port, so that nobody gets it by asking from elsewhere or asking another program.
+        /// value while the connection is set up. Nobody can ask for it while the connection lives: a host does
+        /// not answer for its own session, a client not for its own token, and it is bound to this program's
+        /// port because another program on the same PC has the same secret.
         /// If there is no such secret, a value that nobody can ever show; null if even that is impossible.
         /// </summary>
-        internal static byte[] GoneProof(uint session, ulong token, uint ip, int port)
+        internal static byte[] GoneProof(uint session, ulong token)
         {
             byte[] key = new byte[KeySize];
             if (Native.NetInstallKey(key) == 0) return Random(TagSize);
-            byte[] proof = new NetHash("CMN3 gone").Add(session).Add(token).Add(ip).Add((ulong)port).Add((ulong)Native.NetPort()).Finish(key, TagSize);
+            byte[] proof = new NetHash("CMN3 gone").Add(session).Add(token).Add((ulong)Native.NetPort()).Finish(key, TagSize);
             NativeCrypto.Wipe(key);
             return proof;
         }
@@ -141,6 +142,7 @@ namespace Microsoft.Xna.Framework.Net
 
         /// <summary>False: no packet may be sealed any more.</summary>
         internal bool Usable { get { return sending != null && next < long.MaxValue; } }
+        internal bool IsNewest(long number) { return number == highest; }
         internal long Next { get { return next; } set { next = value; } }
         internal void Seal(byte[] packet, int clear)
         {
@@ -178,9 +180,9 @@ namespace Microsoft.Xna.Framework.Net
     /// <summary>What both sides compute from the same values.</summary>
     internal abstract class NetHandshake
     {
-        // Join: header 9, token 8, C 32 | sealed text 112, tag 16 | proof 16 | cookie 16
+        // Join: header 9, token 8, C 32 | sealed text 112, tag 16 | proof 16
         internal const int TokenAt = 9, KeyAt = 17, JoinTextAt = 49, JoinText = 112, JoinProofAt = JoinTextAt + JoinText + 16;
-        internal const int CookieAt = JoinProofAt + 16, JoinSize = CookieAt + 16;
+        internal const int JoinSize = JoinProofAt + 16;
         // Accept: header 9, token 8, H 32, check 16 | sealed text, tag 16
         internal const int AcceptCheckAt = 49, AcceptTextAt = 65;
 
@@ -199,14 +201,18 @@ namespace Microsoft.Xna.Framework.Net
         }
         /// <summary>Without a key exchange: whether this Join is worth one.</summary>
         protected byte[] Proof(byte[] join) { return new NetHash("CMN3 proof").Add(SessionKey).Add(join, 0, JoinProofAt).Finish(room, 16); }
+        /// <summary>Behind the token of a Refuse. In an open game anybody can make it.</summary>
+        protected byte[] RefusalProof(byte[] join) { return new NetHash("CMN3 refuse").Add(join, 0, JoinSize).Finish(room, 16); }
+        /// <summary>Behind token and secret of a Cancel, so that strangers cannot fill the host's list of them.</summary>
+        protected byte[] CancelProof(byte[] cancel) { return new NetHash("CMN3 cancel").Add(cancel, 0, KeyAt + 16).Finish(room, 16); }
         /// <summary>The same for Accept: only who knows S's secret half can make it.</summary>
         protected byte[] Check(byte[] join, byte[] accept)
         {
-            return new NetHash("CMN3 accept").Add(join, 0, CookieAt).Add(accept, 0, AcceptCheckAt).Finish(checkKey, 16);
+            return new NetHash("CMN3 accept").Add(join, 0, JoinSize).Add(accept, 0, AcceptCheckAt).Finish(checkKey, 16);
         }
         protected NetKeys DeriveKeys(byte[] fresh, byte[] join, byte[] accept, bool host)
         {
-            byte[] both = new NetHash("CMN3 data").Add(shared).Add(fresh).Add(SessionKey).Add(join, 0, CookieAt).Add(accept, 0, AcceptCheckAt).Finish(room, 64);
+            byte[] both = new NetHash("CMN3 data").Add(shared).Add(fresh).Add(SessionKey).Add(join, 0, JoinSize).Add(accept, 0, AcceptCheckAt).Finish(room, 64);
             byte[] toHost = Half(both, 0), toClient = Half(both, 32);
             NativeCrypto.Wipe(both);
             return host ? new NetKeys(toClient, toHost) : new NetKeys(toHost, toClient);
@@ -280,14 +286,14 @@ namespace Microsoft.Xna.Framework.Net
             w.Write(Token);
             w.Write(mine);
             w.Write(text);
-            w.Write(new byte[JoinText - text.Length + 3 * 16]);      // all of one size, or it would tell how long the names are
+            w.Write(new byte[JoinText - text.Length + 2 * 16]);      // all of one size, or it would tell how long the names are
             Join = w.ToArray();
             DeriveJoinKeys(Join);
             NativeCrypto.Seal(Join, JoinTextAt, JoinProofAt, joinKey, 0);
             Array.Copy(Proof(Join), 0, Join, JoinProofAt, 16);
         }
 
-        internal void SetCookie(NetPacket challenge) { Array.Copy(challenge.Data, KeyAt, Join, CookieAt, 16); }
+        internal bool IsRefusal(NetPacket p) { return p.Length == KeyAt + 16 && NativeCrypto.Equal16(RefusalProof(Join), 0, p.Data, KeyAt) != 0; }
 
         /// <summary>Null, or the keys, and the packet's reader stands at the text.</summary>
         internal NetKeys Open(NetPacket p)
@@ -308,6 +314,7 @@ namespace Microsoft.Xna.Framework.Net
             PacketWriter w = NetTransport.Begin(NetPacketType.Cancel, Session);
             w.Write(Token);
             w.Write(cancel);
+            w.Write(CancelProof(w.ToArray()));
             return w.ToArray();
         }
 
@@ -319,7 +326,6 @@ namespace Microsoft.Xna.Framework.Net
     /// <summary>The host's side, for as long as its session lasts.</summary>
     internal sealed class NetHosting : NetHandshake
     {
-        private byte[] cookieKey;
         internal byte[] Room { get { return room; } }
 
         /// <summary>Null if the system gives no random numbers.</summary>
@@ -327,7 +333,7 @@ namespace Microsoft.Xna.Framework.Net
         {
             NetHosting h = new NetHosting();
             byte[] id = NetCrypto.Random(4);
-            if (id == null || (h.secret = NetCrypto.Random(NetCrypto.KeySize)) == null || (h.cookieKey = NetCrypto.Random(NetCrypto.KeySize)) == null) return null;
+            if (id == null || (h.secret = NetCrypto.Random(NetCrypto.KeySize)) == null) return null;
             h.Session = NetTransport.ToId(id);
             h.room = NetCrypto.Copy(room);
             NativeCrypto.PublicKey(h.SessionKey, h.secret);
@@ -336,10 +342,12 @@ namespace Microsoft.Xna.Framework.Net
 
         internal bool IsProven(NetPacket p) { return p.Length == JoinSize && NativeCrypto.Equal16(Proof(p.Data), 0, p.Data, JoinProofAt) != 0; }
 
-        /// <summary>What only a program that receives at this address can send back.</summary>
-        internal byte[] Cookie(NetPacket p)
+        internal byte[] Refusal(NetPacket p) { return RefusalProof(p.Data); }
+        /// <summary>Whether the sender of this Cancel made the Join with its token, and knows the room key.</summary>
+        internal bool IsCancel(NetPacket p)
         {
-            return new NetHash("CMN3 address").Add(p.Ip).Add((ulong)p.Port).Add(p.Data, TokenAt, JoinTextAt - TokenAt).Finish(cookieKey, 16);
+            return p.Length == KeyAt + 32 && NativeCrypto.Equal16(CancelProof(p.Data), 0, p.Data, KeyAt + 16) != 0 &&
+                TokenOf(p.Data, KeyAt) == ReadToken(p.Data, TokenAt);
         }
 
         /// <summary>The expensive part, 1 of 3. Null, or the Join as it came; the packet's reader stands at the text.</summary>
@@ -376,7 +384,5 @@ namespace Microsoft.Xna.Framework.Net
             NativeCrypto.Wipe(fresh);
             return keys;
         }
-
-        internal override void Wipe() { base.Wipe(); NativeCrypto.Wipe(cookieKey); }
     }
 }

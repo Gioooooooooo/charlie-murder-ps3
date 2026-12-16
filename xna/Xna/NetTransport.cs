@@ -3,21 +3,19 @@
 // and goes on with
 //   Find    byte round, properties [, room tag 16]                   in the clear: it looks for a game
 //   Found   byte round, uint session, S 32, properties [, room tag 16]    in the clear: it names nobody
-//   Join    token 8, C 32, {gone proof 16, players} always 112, tag 16, proof 16, cookie 16
+//   Join    token 8, C 32, {gone proof 16, players} always 112, tag 16, proof 16
 //   Accept  token 8, H 32, check 16, {gone proof 16, machine, size, state, player list}, tag 16
 //   Data    token 8, number 8, {acknowledgements, part}, tag 16
 //   Leave   token 8, number 8, {}, tag 16
-//   Refuse  token 8
-//   Address token 8, cookie 16
-//   Cancel  token 8, secret 16
+//   Refuse  token 8, proof 16
+//   Cancel  token 8, secret 16, proof 16
 //   Gone    token 8, gone proof 16
 // {} is encrypted. Everything before it in the packet is authenticated with it. S, C and H are X25519
 // public keys. NetCrypto.cs has the keys, docs/NETPLAY.md the reasons.
 //   Join to Gone carry a token that the joining side makes up, the hash of a secret. Cancel shows that
 //   secret, so only the sender of a Join can take it back.
-//   Refuse and Address are not authenticated, so they change little: an Accept still counts after a
-//   Refuse, and Address only makes the client add a cookie to its Join. The host asks for that when the
-//   Join comes from the address of a player who is in the session.
+//   The proofs of Join, Refuse and Cancel are made with the room key, so in an open game they prove
+//   nothing. An Accept therefore still counts for a moment after a Refuse.
 //   Gone is for Data of a session that its receiver does not know, after a restart or a lost Leave. The
 //   receiver of Gone learned the proof when the connection was made.
 // Data belongs to a NetConnection, which numbers, acknowledges and resends the reliable messages,
@@ -28,7 +26,7 @@ using System.Collections.Generic;
 
 namespace Microsoft.Xna.Framework.Net
 {
-    internal enum NetPacketType : byte { Find = 1, Found, Join, Accept, Refuse, Leave, Data, Cancel, Address, Gone }
+    internal enum NetPacketType : byte { Find = 1, Found, Join, Accept, Refuse, Leave, Data, Cancel, Gone }
 
     internal sealed class NetPacket
     {
@@ -157,13 +155,15 @@ namespace Microsoft.Xna.Framework.Net
             internal bool Again;      // send at once
         }
 
-        internal readonly uint Ip;
-        internal readonly int Port;
+        internal uint Ip;
+        internal int Port;
         internal readonly byte Machine;
         internal readonly ulong Token;     // from the Join packet
         internal readonly byte[] GoneProof;      // what the other side shows if it has lost this connection
-        internal byte[] Farewell;     // a sealed Leave, kept when the keys are gone
-        internal byte[] Accepted;     // host: the answer, for when it was lost
+        internal byte[] Accepted, Join;      // host: the answer, for when it was lost, and what it answers
+        private int atAddress, elsewhere;    // host: genuine packets from Ip and Port, and since then from other places
+        private const int SettledAfter = 20;
+        internal long Contested;      // host: since when somebody else at this address wants to join
         internal bool Heard;          // it has sent something since it joined
         internal bool Stuck;          // it goes on sending but does not acknowledge: drop it before the memory is full
         internal long LastReceived = Native.Ticks();
@@ -214,7 +214,21 @@ namespace Microsoft.Xna.Framework.Net
         internal bool Open(NetPacket p)
         {
             if (p.Length < ClearSize + NetCrypto.TagSize) return false;
-            if (!keys.Open(p.Data, ClearSize, p.Length, p.Reader.ReadInt64())) return false;
+            bool here = p.Ip == Ip && p.Port == Port;
+            if (!here && Machine == NetworkSession.HostMachine) return false;
+            long number = p.Reader.ReadInt64();
+            if (!keys.Open(p.Data, ClearSize, p.Length, number)) return false;
+            // Somebody can send copies of the player's packets from his own address, and one may arrive before the
+            // original. So the first packets decide where the player is, and later it takes many in a row to
+            // move him. If copies have moved him, his own next packets move him back.
+            if (here) { atAddress++; elsewhere = 0; }
+            else if (keys.IsNewest(number) && (atAddress < SettledAfter || ++elsewhere >= SettledAfter))
+            {
+                Ip = p.Ip;
+                Port = p.Port;
+                atAddress = 1;
+                elsewhere = 0;
+            }
             p.Load(ClearSize, p.Length - NetCrypto.TagSize);
             return true;
         }
@@ -222,12 +236,12 @@ namespace Microsoft.Xna.Framework.Net
         /// <summary>Not acknowledged, so a few copies.</summary>
         internal void SendLeave() { for (int n = 0; n < 3 && keys.Usable; n++) NetTransport.SendRaw(Ip, Port, Seal(Begin(NetPacketType.Leave))); }
 
-        /// <summary>The connection is over: its keys are wiped, and only the last Leave is left of them.</summary>
-        internal void Close()
+        /// <summary>The connection is over and its keys are wiped. Returns one more Leave, for later, or null.</summary>
+        internal byte[] Close()
         {
-            if (keys.Usable) Farewell = Seal(Begin(NetPacketType.Leave));
+            byte[] farewell = keys.Usable ? Seal(Begin(NetPacketType.Leave)) : null;
             keys.Wipe();
-            Accepted = null;
+            return farewell;
         }
 
         internal NetMessage NextMessage() { return messages.Count > 0 ? messages.Dequeue() : null; }
@@ -298,7 +312,7 @@ namespace Microsoft.Xna.Framework.Net
                 for (int i = 0; i < unacknowledged.Count && i < SendWindow; i++) unacknowledged[i].Again = true;
             LastReceived = now;
             Heard = true;
-            Accepted = null;
+            Accepted = Join = null;
             if (kind == PartNone) return;
             byte[] data = r.ReadBytes(r.Length - r.Position);
 

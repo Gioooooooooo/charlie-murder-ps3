@@ -52,7 +52,7 @@ The game depends on this.
 | Find, Found | search number, session id, game mode (the session's properties), the host's public key | |
 | Join, Accept | session id, a random token, a fresh public key | names, player list, state |
 | Data, Leave | session id, token, packet number | everything else |
-| Refuse, Address, Cancel, Gone | session id, token, and 16 bytes that prove something | |
+| Refuse, Cancel, Gone | session id, token, and 16 or 32 bytes that prove something | |
 
 Find and Found no longer contain the host's name, the number of players or the sender's clock, so
 `HostGamertag` is empty until one has joined; this game does not show it.
@@ -68,8 +68,9 @@ when the connection, the Join or the session ends.
 
 **Room key.** 32 random bytes that both sides know (`NetCrypto.SetRoomKey`). It is all zero in an open LAN game.
 With a room key, the host answers only searches that prove it, and a Join must prove it before the host does a
-key exchange or reserves a place; otherwise the answer is the same Refuse as from a full session. Nothing
-sets it yet: CellLink will. It must be random, not a password, because who records a Join could try out short ones.
+key exchange or reserves a place; otherwise the answer is a Refuse that looks like the one from a full session.
+(Refuse is proven with the room key, too. Who has it stops at once, who does not cannot tell why and gives up after
+6 seconds.) Nothing sets the room key yet: CellLink will. It must be random, not a password, because who records a Join could try out short ones.
 
 **Random numbers** come from the system only (`rand_s`, `sysGetRandomNumber`). If it has none, creating,
 searching and joining fail as without a network, with a line in the log.
@@ -78,32 +79,36 @@ What this protects against, for anybody on the same network who is not in the se
 
 * Reading names or anything of the game. Recorded traffic stays unreadable later, too: the keys no longer exist.
   (The names in a Join depend on the session's key, which exists until the session ends.)
-* Changing, repeating, reflecting or inventing packets, and removing a player: Leave is sealed like the rest, and a
-  Join that only claims to come from a player's address does not replace him. The host asks for a cookie first,
-  which goes to the real address.
+* Changing, repeating, reflecting or inventing packets, and removing a player. Leave is sealed like the rest. A
+  Join never removes anybody, whatever address is on it: the host keeps the old connection until the program
+  there answers it with Gone (see below) or it times out.
+* Taking somebody's place with a copy of his Join. The copy and the original get the same Accept, which only the
+  player can read, and genuine packets decide which address the host sends to. Copies of them that arrive before the
+  originals can divert the host's answers, but only for as long as they do; the player's next packets bring them back.
 
 What it does not:
 
 * **Without a room key nobody knows who is at the other end.** Key exchange stops listening, not an impostor.
-  Someone who can change the traffic between two machines (ARP spoofing on a LAN, for example) while one joins can
-  replace the public key in Found, hold a session with each side, and then read and change everything. Anybody can
+  Someone on the network can answer a search in the host's name while another player joins, with his own public key in Found, hold a session with each side, and then read and change everything. Anybody can
   also host a game or join one under any name. With a room key, only those who have it can do any of this. Nobody
   can get into a connection that was made before he came.
 * A player in the session is trusted with what the session sends him. Encryption does not stop a changed game.
   The host reads and passes on everything.
 * Addresses, the number, size and time of packets, and who plays with whom stay visible. Names are padded
   so that the size of Join says nothing and that of Accept little.
-* Somebody who can block packets can always prevent or end a game. He can also delay a Join. A flood uses up the
+* Somebody who can block packets can always prevent or end a game. Joining can be disturbed: in an open game by a
+  forged Refuse while the host is silent for more than 0.6 seconds or by a Join with a copied token, and in a room by repeating a Join that the host
+  never got, which holds a place for 8 seconds. A flood uses up the
   8 Joins that a host looks at in a second, and in an open game strangers can take free places for 8 seconds.
 * A copied search of a room can be repeated by a stranger to see that the room still exists.
 
-A restarted host has lost its keys but must tell its old clients that the session is gone. It says so with Gone and
-a value that only it can make, from 32 random bytes in `net_install.bin` in the title folder; the clients got
-the value, encrypted, when they joined. Deleting the file is harmless. Who copies a title folder should leave it
-out: with the file one can end the sessions of that host for the others.
+A restarted program has lost its keys but must tell the other side that the old connection is gone. It says so with
+Gone and a value that only it can make, from 32 random bytes in `net_install.bin` in the title folder; the other side
+got the value, encrypted, during the join. Without the file the time limit of 30 seconds ends the old connection.
+Who copies a title folder should leave it out: with the file one can end that player's connections.
 
 **Cost.** 28 bytes a packet more than `CMN2` (largest packet: 1154 bytes, 1182 with IP and UDP). A host does three X25519
-operations for each Join, a client four. Compiled for the PS3, one X25519 is 1.17 million instructions with
+operations for each Join, and so does the client. Compiled for the PS3, one X25519 is 1.17 million instructions with
 220,000 multiplications, so about 1 to 2 ms; a host does at most 2 Joins in a frame and 8 in a second, and Joins without
 a valid proof, searches and malformed packets cost none. A packet of 300 bytes takes 13,000 instructions and one of 1100 bytes
 34,000, some 5 to 20 microseconds. The times are estimates from the instruction counts, not measured on a PS3.
