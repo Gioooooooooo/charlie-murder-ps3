@@ -25,6 +25,7 @@ namespace Microsoft.Xna.Framework
         }
         internal static int NetOpen() { return 1; }
         internal static int NetPort() { return Node.Port; }
+        internal static uint NetRandom() { return (uint)World.SystemRandom.Next(1, int.MaxValue); }
         internal static string NetPlayerName() { return "Player"; }
         internal static void NetSend(uint ip, int port, byte[] data, int length) { World.Send(Node.Ip, Node.Port, ip, port, data, length); }
         internal static void NetBroadcast(byte[] data, int length)
@@ -69,7 +70,7 @@ namespace Microsoft.Xna.Framework
         internal static long Now;
         internal static List<Node> Nodes;
         internal static List<Packet> Flying;
-        internal static Random Random;
+        internal static Random Random, SystemRandom;
         internal static int Loss, Duplicate, MaxDelayMs;      // percent, percent, milliseconds
         internal static int ReceiveBuffer;                    // bytes; a full buffer drops what arrives
         internal static int BytesSent, PacketsSent;
@@ -81,6 +82,7 @@ namespace Microsoft.Xna.Framework
             Nodes = new List<Node>();
             Flying = new List<Packet>();
             Random = new Random(seed);
+            SystemRandom = new Random(seed + 1000000);
             Loss = Duplicate = MaxDelayMs = 0;
             ReceiveBuffer = 65536;
             BytesSent = PacketsSent = 0;
@@ -176,6 +178,9 @@ namespace Microsoft.Xna.Framework
         internal int SentReliable, SentUnreliable, Joined, Left, ReliableWhenLastJoined, MaxPayload = 300;
         internal readonly Dictionary<int, Heard> From = new Dictionary<int, Heard>();
         internal string Error = "";
+        internal int Recovered;       // exceptions of the game after which it went on
+        internal bool Broken;         // the game throws in every frame, as with bad values it has stored
+        private readonly int[] table = new int[4];
         internal NetworkSessionEndReason EndReason;
         private IAsyncResult operation;
         private AvailableNetworkSessionCollection available;
@@ -302,8 +307,20 @@ namespace Microsoft.Xna.Framework
             try { Session.Update(); }
             catch (Exception e) { Fail("Update threw " + e.Message); }
             if (!InSession) return;
-            Receive();
+            // the game's own part of the frame, as Game.Run calls it; a real program has one session only
+            NetworkSession.current = Session;
+            try { Receive(); }
+            catch (Exception e) { if (NetworkSession.Recover(e)) Recovered++; else Fail("the game ended: " + e.Message); }
             if (Traffic) SendTraffic();
+        }
+        /// <summary>A message that the game answers with an exception it does not catch.</summary>
+        internal void SendBadIndex(int index)
+        {
+            Native.Node = this;
+            writer.Write((byte)3);
+            writer.Write(index);
+            Session.LocalGamers[0].SendData(writer, SendDataOptions.ReliableInOrder);
+            Native.Node = null;
         }
 
         private void Fail(string what) { if (Error.Length == 0) Error = Name + ": " + what; }
@@ -359,7 +376,9 @@ namespace Microsoft.Xna.Framework
                     if (number <= h.Unreliable) Fail("unreliable message " + number.ToString() + " came after " + h.Unreliable.ToString());
                     h.Unreliable = number;
                 }
+                else if (kind == 3 && !sender.IsLocal) table[number]++;
             }
+            if (Broken) table[table.Length]++;
         }
 
         internal Heard HeardFrom(Node other)

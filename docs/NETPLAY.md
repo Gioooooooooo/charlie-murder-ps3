@@ -33,6 +33,12 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
   of the game: the network goes on and the game's own "Waiting" screen is drawn. The wait ends when
   everyone has reported, when the session is over, when a player has evidently been playing for 5
   seconds, or after the game's own limit of 20 seconds.
+* The game does not check what other players send, so a damaged message can end in an exception that the
+  game never catches. While others are (or just were) in the session, the XNA layer drops that message and
+  goes on. The host removes a player who keeps sending such messages; if the game goes on failing without
+  a message to blame, the session ends. Any other exception still ends the program.
+* A player who acknowledges nothing is dropped before the resend queue fills the memory.
+* File names that contain a NUL or lead out of the title folder with `..` cannot be opened.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
   up to 16 letters, digits, spaces or underscores. Equal names get a number.
 
@@ -51,6 +57,8 @@ The game depends on this.
 `python tests/netplay/run_tests.py` compiles the session layer through cil2c and runs 2 to 4 simulated
 machines in virtual time: lost, repeated, delayed and reordered packets, stalls of 25 s and more,
 quitting, crashing, rejoining, simultaneous searches and hostile packets. It needs no game files.
+With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
+`python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 
 ## Testing on one PC
 

@@ -26,6 +26,7 @@ namespace Microsoft.Xna.Framework.Net
     public sealed class NetworkMachine
     {
         internal readonly byte Id;
+        internal int Failures;      // messages that made the game throw
         internal NetworkMachine(byte id) { Id = id; }
         public void RemoveFromSession() { }
         // games tell machines apart by hash code, so two must never be equal by chance
@@ -78,6 +79,7 @@ namespace Microsoft.Xna.Framework.Net
         {
             get
             {
+                session.Reading = null;      // done with the last message
                 while (senders.Count > 0 && senders.Peek().Gone) { senders.Dequeue(); data.Dequeue(); }
                 return senders.Count > 0 && senders.Peek().Announced;
             }
@@ -88,6 +90,7 @@ namespace Microsoft.Xna.Framework.Net
             byte[] payload = data.Dequeue();
             sender = senders.Dequeue();
             reader.Load(payload);
+            session.Reading = sender;
             return payload.Length;
         }
         public void SendData(PacketWriter writer, SendDataOptions options, NetworkGamer recipient)

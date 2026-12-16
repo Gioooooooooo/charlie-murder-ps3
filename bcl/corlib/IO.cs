@@ -214,6 +214,8 @@ namespace System.IO
         public virtual double ReadDouble() { return IORT.BitsToDouble(ReadInt64()); }
         public virtual byte[] ReadBytes(int count)
         {
+            // at most what is there: a damaged file may ask for 2 GB
+            if (s.CanSeek && count > 0) count = (int)Math.Min(count, Math.Max(0, s.Length - s.Position));
             byte[] r = new byte[count];
             int got = 0;
             while (got < count) { int n = s.Read(r, got, count - got); if (n <= 0) break; got += n; }

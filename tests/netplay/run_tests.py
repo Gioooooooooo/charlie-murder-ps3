@@ -2,12 +2,13 @@
 """
 Netplay tests: the session layer (xna/Xna/Net*.cs, NetworkSession.cs) on a simulated LAN.
 
-    python tests/netplay/run_tests.py [-k substring] [-v] [--work DIR] [--source DIR] [--no-build]
+    python tests/netplay/run_tests.py [-k substring] [-v] [--work DIR] [--source DIR] [--no-build] [--asan]
 
 The XNA layer's network sources, the simulated machines (Simulation.cs) and the tests (Tests.cs) are
 compiled with csc against the cil2c corlib, translated to C by cil2c and built with MSVC, so the
 tests run the same corlib and runtime as the game. Every test is one process: a crash or a hang fails
-only that test. --source tests another copy of xna/Xna (for example an older revision).
+only that test. --asan builds the program and the runtime with AddressSanitizer, so that memory that is
+read or written out of bounds also fails the test. --source tests another copy of xna/Xna (for example an older revision).
 No game code or data is used. Needs the .NET 9 SDK, Python 3.8+ and Visual Studio 2022 (C++).
 """
 import argparse
@@ -29,11 +30,12 @@ def must(rc_out_err, what):
         sys.exit(what + " failed")
 
 
-def build(work, source):
+def build(work, source, asan):
     cil2c, corlib = cil2c_tests.build_tools(work)
     csc, _ = cil2c_tests.find_sdk()
     env, cl = cil2c_tests.msvc_env()
-    objs = cil2c_tests.build_runtime(work, env, cl)
+    flags = ["/fsanitize=address", "/Zi", f"/Fd{work}\\"] if asan else []
+    objs = cil2c_tests.build_runtime(work, env, cl, flags)
     out = work / "netplay"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
@@ -42,7 +44,7 @@ def build(work, source):
     must(cil2c_tests.run(["dotnet", str(csc), "-nologo", "-nostdlib", "-noconfig", "-target:exe", "-langversion:12", "-optimize+", "-warn:0",
                           "-runtimemetadataversion:v4.0.30319", f"-r:{corlib}", f"-out:{dll}"] + [str(s) for s in src]), "csc")
     must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), str(dll), str(corlib)]), "cil2c")
-    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11", f"/I{REPO / 'runtime'}", str(out / "netplay.c")] + objs +
+    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{REPO / 'runtime'}", str(out / "netplay.c")] + objs +
                          [f"/Fe{out / 'netplay.exe'}", f"/Fo{out}\\", "/link", "/STACK:8388608"], env=env, cwd=out), "cl")
 
 
@@ -53,18 +55,20 @@ def main():
     ap.add_argument("--work", default=str(HERE / "build"))
     ap.add_argument("--source", default=str(REPO / "xna" / "Xna"))
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--asan", action="store_true", help="with AddressSanitizer (use another --work)")
     ap.add_argument("--timeout", type=int, default=120, help="seconds for one test")
     a = ap.parse_args()
     work = pathlib.Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     if not a.no_build:
-        build(work, pathlib.Path(a.source).resolve())
+        build(work, pathlib.Path(a.source).resolve(), a.asan)
     exe = str(work / "netplay" / "netplay.exe")
-    names = [n for n in subprocess.run([exe], capture_output=True, text=True).stdout.split() if a.filter in n]
+    env = cil2c_tests.msvc_env()[0] if a.asan else None      # the sanitizer's DLL is in the compiler's folder
+    names = [n for n in subprocess.run([exe], capture_output=True, text=True, env=env).stdout.split() if a.filter in n]
     failed = 0
     for n in names:
         try:
-            p = subprocess.run([exe, n] + (["-v"] if a.v else []), capture_output=True, text=True, timeout=a.timeout)
+            p = subprocess.run([exe, n] + (["-v"] if a.v else []), capture_output=True, text=True, timeout=a.timeout, env=env, cwd=work / "netplay")
             ok, text = p.returncode == 0, (p.stdout + p.stderr).rstrip()
             if not ok and "FAIL" not in text:
                 text += f"\n  FAIL: the process ended with code {p.returncode & 0xFFFFFFFF:#x}"

@@ -1,6 +1,7 @@
 // The netplay tests (see Simulation.cs). "netplay.exe" lists them; "netplay.exe <name>" runs one.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using Microsoft.Xna.Framework.GamerServices;
 using Microsoft.Xna.Framework.Net;
@@ -55,7 +56,17 @@ namespace Microsoft.Xna.Framework
             Add("hostile_broken_join_does_not_kick", BrokenJoin);
             Add("hostile_flood", Flood);
             Add("hostile_fuzz", Fuzz);
+            Add("hostile_fuzz_by_a_player", FuzzByPlayer);
             Add("hostile_search_answers", SearchAnswers);
+            Add("hostile_game_message", GameMessage);
+            Add("hostile_game_message_of_host", GameMessageOfHost);
+            Add("hostile_game_state", GameState);
+            Add("own_exception_ends_the_game", OwnException);
+            Add("hostile_no_acknowledgements", NoAcknowledgements);
+            Add("hostile_join_flood", JoinFlood);
+            Add("hostile_host", HostileHost);
+            Add("tokens_cannot_be_predicted", Tokens);
+            Add("hostile_file_names", FileNames);
             if (args.Length == 0) { for (int i = 0; i < names.Count; i++) Console.WriteLine(names[i]); return 0; }
             Native.Verbose = args.Length > 1;
             for (int i = 0; i < names.Count; i++) if (names[i] == args[0]) { actions[i](); return failures == 0 ? 0 : 1; }
@@ -739,6 +750,47 @@ namespace Microsoft.Xna.Framework
             Check(lines < 2000, "16000 bad packets write " + T(lines) + " log lines");
         }
 
+        /// <summary>Random contents behind a valid token: from a client to the host, then from the host to a client.</summary>
+        private static void FuzzByPlayer()
+        {
+            for (int seed = 1; seed <= 8; seed++)
+            {
+                Node[] n = Lobby(3, 250 + seed);
+                int bad = seed % 2 == 0 ? 2 : 0, victim = seed % 2 == 0 ? 0 : 1;
+                byte[] real = null;
+                World.Filter = delegate (Packet p) { if (p.Data[4] == 7 && p.FromIp == n[bad].Ip && p.ToIp == n[victim].Ip) real = p.Data; return true; };
+                StartTraffic(n);
+                World.Run(500);
+                World.Filter = null;
+                long before = GC.GetTotalMemory(true);
+                int number = 0;
+                for (int i = 0; i < 4; i++) number |= real[13 + i] << (8 * i);      // what the bad one expects: close to the victim's numbers
+                for (int round = 0; round < 6000; round++)
+                {
+                    byte[] d = new byte[26 + World.Random.Next(round % 50 == 0 ? 1100 : 60)];
+                    for (int i = 13; i < d.Length; i++) d[i] = (byte)World.Random.Next(256);
+                    Array.Copy(real, d, 13);
+                    d[21] = (byte)World.Random.Next(5);
+                    if (World.Random.Next(4) != 0) Put(d, 13, (uint)(number + World.Random.Next(100) - 50));
+                    if (World.Random.Next(4) != 0) Put(d, 22, (uint)World.Random.Next(1000));
+                    if (d.Length > 29 && World.Random.Next(4) != 0)
+                    {
+                        d[26] = (byte)(1 + World.Random.Next(5));      // a message of the session
+                        d[27] = (byte)World.Random.Next(5);
+                        d[28] = (byte)World.Random.Next(5);
+                        d[29] = (byte)World.Random.Next(5);
+                    }
+                    Inject(n[bad], n[victim], d);
+                    if (round % 10 == 0) World.Step();
+                }
+                World.Run(1000);
+                long used = GC.GetTotalMemory(true) - before;
+                Check(used < 20000000, "the memory in use grew by " + T(used / 1000000) + " MB");
+                for (int i = 0; i < 3; i++) Check(n[i].Error.IndexOf("threw") < 0 && n[i].Error.IndexOf("ended") < 0, n[i].Error);
+                if (bad == 2) Check(n[0].InSession && n[1].InSession, "the others keep playing");
+            }
+        }
+
         private static void SearchAnswers()
         {
             World.Reset(170);
@@ -763,6 +815,200 @@ namespace Microsoft.Xna.Framework
             Check(c.State == Node.Probing || c.State == Node.Hosting, "the search ends");
             World.Run(9000);
             Check(c.State == Node.Failed || c.State == Node.Hosting, "a session that does not exist cannot be joined");
+        }
+
+        // ---- a player whose messages are well formed for the session, but not for the game
+
+        private static void GameMessage()
+        {
+            Node[] n = Lobby(3, 180);
+            StartTraffic(n);
+            World.Run(300);
+            n[2].SendBadIndex(200);
+            n[2].SendBadIndex(-1);
+            World.Run(500);
+            Check(n[0].Recovered == 2 && n[1].Recovered == 2, "both others go on after a bad message");
+            CheckTogether(n, 3);
+            CheckTraffic(n);
+            for (int i = 0; i < 40; i++) n[2].SendBadIndex(4);
+            World.Run(1000);
+            Check(n[2].State == Node.Ended, "the host drops a player who goes on");
+            CheckTogether(new Node[] { n[0], n[1] }, 2);
+            n[0].Traffic = n[1].Traffic = true;
+            World.Run(500);
+            CheckTraffic(new Node[] { n[0], n[1] });
+        }
+
+        private static void GameMessageOfHost()
+        {
+            Node[] n = Lobby(3, 185);
+            for (int i = 0; i < 40; i++) n[0].SendBadIndex(4);
+            World.Run(1000);
+            for (int i = 1; i < 3; i++)
+                Check(n[i].State == Node.Ended && n[i].Error.Length == 0, n[i].Name + " leaves such a host and goes on: " + n[i].Error);
+        }
+
+        private static void GameState()
+        {
+            for (int who = 0; who < 2; who++)
+            {
+                Node[] n = Lobby(2, 190 + who);
+                n[who].Broken = true;
+                World.Run(1000);
+                Check(n[who].State == Node.Ended && n[who].Error.Length == 0, n[who].Name + " ends the session and goes on: " + n[who].Error);
+                Check(n[1 - who].State == Node.Ended || n[1 - who].Players == 1, "the other one learns of it");
+                World.Run(6000);
+                Native.Node = n[who];
+                NetworkSession.current = n[who].Session;
+                Check(!NetworkSession.Recover(new Exception("x")), "an exception long after the session is the game's own");
+                Native.Node = null;
+            }
+        }
+
+        private static void OwnException()
+        {
+            World.Reset(195);
+            Node a = new Node("a");
+            a.Host();
+            a.Broken = true;
+            World.Run(100);
+            Check(a.Recovered == 0 && a.Error.Length > 0, "without other players an exception is not hidden");
+        }
+
+        private static void NoAcknowledgements()
+        {
+            Node[] n = Lobby(3, 200);
+            World.Filter = delegate (Packet p)
+            {
+                if (p.FromIp == n[2].Ip && p.Data[4] == 7) { Put(p.Data, 13, 0); Put(p.Data, 17, 0); }
+                return true;
+            };
+            long before = GC.GetTotalMemory(true);
+            for (int i = 0; i < 100; i++) { n[1].SendReliable(200000); World.Run(300); }
+            long used = GC.GetTotalMemory(true) - before;
+            Check(n[0].Players == 2 && n[2].State == Node.Ended, "a player who acknowledges nothing is dropped");
+            Check(used < 12000000, "the memory in use grew by " + T(used / 1000000) + " MB");
+            CheckTraffic(new Node[] { n[0], n[1] });
+        }
+
+        private static byte[] JoinPacket(uint nonce, string name)
+        {
+            PacketWriter w = new PacketWriter();
+            w.Write(Header(3, 0));
+            w.Write(nonce);
+            w.Write((byte)1);
+            w.Write((byte)0);
+            w.Write(name);
+            return w.ToArray();
+        }
+
+        private static void JoinFlood()
+        {
+            Node[] n = Lobby(2, 205);
+            Watch(n[0]);
+            World.Run(1000);
+            World.Filter = null;
+            StartTraffic(n);
+            n[0].Session.AllowJoinInProgress = true;
+            int lines = Native.LogLines, joined = n[1].Joined;
+            for (uint k = 1; k <= 6000; k++)
+            {
+                byte[] join = JoinPacket(k, "x"), leave = Header(6, 4);
+                Put(leave, 9, k);
+                World.Send(0x0A0000FEu, 5000 + (int)k, n[0].Ip, n[0].Port, join, join.Length);
+                World.Send(0x0A0000FEu, 5000 + (int)k, n[0].Ip, n[0].Port, leave, leave.Length);
+                if (k % 20 == 0) World.Step();
+            }
+            World.Run(1000);
+            Check(n[1].Joined - joined <= 60, T(n[1].Joined - joined) + " strangers came and went in 5 s");
+            Check(Native.LogLines - lines < 200, T(Native.LogLines - lines) + " log lines");
+            CheckTraffic(n);
+            byte[] bad = JoinPacket(99999, "a~b");
+            World.Send(0x0A0000FEu, 5000, n[0].Ip, n[0].Port, bad, bad.Length);
+            World.Run(500);
+            CheckTogether(n, 2);
+        }
+
+        private static void HostileHost()
+        {
+            for (int maxGamers = 4; maxGamers <= 255; maxGamers += 251)
+            {
+                World.Reset(210);
+                Node c = new Node("c"), enemy = new Node("enemy");
+                int most = maxGamers;
+                World.Filter = delegate (Packet p)
+                {
+                    if (p.FromIp != c.Ip || p.ToIp != enemy.Ip || (p.Data[4] != 1 && p.Data[4] != 3)) return true;
+                    PacketWriter w = new PacketWriter();
+                    w.Write(p.Data, 0, 9);
+                    byte[] d;
+                    if (p.Data[4] == 1)
+                    {
+                        w.Write(p.Data, 9, 8);          // time
+                        w.Write(777u);
+                        w.Write((byte)1);
+                        w.Write("enemy");
+                        w.Write(p.Data, 17, p.Data.Length - 17);
+                        d = w.ToArray();
+                        d[4] = 2;
+                    }
+                    else
+                    {
+                        w.Write(p.Data, 9, 4);          // token
+                        w.Write((byte)2);
+                        w.Write((byte)most);
+                        w.Write((byte)0);
+                        w.Write((byte)60);
+                        for (int i = 0; i < 60; i++) { w.Write((byte)(i + 1)); w.Write((byte)(i == 0 ? 2 : 1)); w.Write((byte)0); w.Write("g" + T(i)); }
+                        d = w.ToArray();
+                        d[4] = 4;
+                    }
+                    World.Send(enemy.Ip, enemy.Port, c.Ip, c.Port, d, d.Length);
+                    return true;
+                };
+                c.QuickMatch();
+                World.Run(4000);
+                if (most == 4) Check(c.State == Node.Client && c.Players == 4, "60 players in a session for 4: " + T(c.Players));
+                else Check(c.State != Node.Client, "a session for 255 players is refused");
+            }
+        }
+
+        private static void Tokens()
+        {
+            World.Reset(215);
+            Node host = new Node("host"), c = new Node("c");
+            host.Host();
+            uint find = 0, token = 0;
+            World.Filter = delegate (Packet p)
+            {
+                if (p.FromIp != c.Ip) return true;
+                if (p.Data[4] == 1) find = Get(p.Data, 5);
+                if (p.Data[4] == 3) token = Get(p.Data, 9);
+                return true;
+            };
+            c.QuickMatch();
+            Check(World.RunUntil(delegate { return c.State == Node.Client; }, 8000), "c joins");
+            uint next = find;
+            for (int i = 0; i < 1000; i++)
+            {
+                next ^= next << 13;
+                next ^= next >> 17;
+                next ^= next << 5;
+                if (next == token) { Check(false, "the token follows from the search that everybody on the network sees"); return; }
+            }
+        }
+        private static uint Get(byte[] d, int at) { return (uint)(d[at] | (d[at + 1] << 8) | (d[at + 2] << 16) | (d[at + 3] << 24)); }
+
+        private static void FileNames()
+        {
+            // another player names the level to load; the game adds a folder and an extension
+            using (FileStream f = File.Create("level.txt")) f.WriteByte(1);
+            Check(File.Exists("level.txt") && File.Exists("./x/../level.txt"), "ordinary names work");
+            Check(!File.Exists("level.txt\0.zax"), "a NUL does not cut off the extension");
+            Check(!File.Exists("../netplay/level.txt") && !File.Exists("x\\..\\..\\netplay\\level.txt"), "no way out of the title folder");
+            bool thrown = false;
+            try { File.OpenRead("x/../../netplay/level.txt").Close(); } catch (IOException) { thrown = true; }
+            Check(thrown, "opening such a file is an ordinary error");
         }
     }
 }

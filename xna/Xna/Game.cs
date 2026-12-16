@@ -120,6 +120,29 @@ namespace Microsoft.Xna.Framework
             }
         }
 
+        // Other players can make the game throw (NetworkSession.Recover); any other exception ends it.
+        private void UpdateOnce(GameTime gameTime)
+        {
+            try { Update(gameTime); }
+            catch (Exception e) { if (!Microsoft.Xna.Framework.Net.NetworkSession.Recover(e)) throw; }
+        }
+
+        private void DrawOnce(GameTime gameTime)
+        {
+            try
+            {
+                if (!BeginDraw()) return;
+                Draw(gameTime);
+                EndDraw();
+            }
+            catch (Exception e)
+            {
+                if (!Microsoft.Xna.Framework.Net.NetworkSession.Recover(e)) throw;
+                SpriteBatch.EndOpen();
+                if (GraphicsDevice != null) GraphicsDevice.SetRenderTarget(null);
+            }
+        }
+
         public void Run()
         {
             if (graphicsDeviceManager != null) graphicsDeviceManager.CreateDevice();
@@ -189,11 +212,7 @@ namespace Microsoft.Xna.Framework
                 Step(new TimeSpan(delta), false);
             }
             if (exitRequested) return true;
-            if (BeginDraw())
-            {
-                Draw(gameTime);
-                EndDraw();
-            }
+            DrawOnce(gameTime);
             if (graphicsDeviceManager != null) graphicsDeviceManager.GraphicsDevice.Present();
             Native.FrameEnd(frame);
             frame++;
@@ -204,7 +223,7 @@ namespace Microsoft.Xna.Framework
         {
             total = total + elapsed;
             gameTime.Set(total, elapsed, slow);
-            Update(gameTime);
+            UpdateOnce(gameTime);
         }
 
         public void Dispose() { }
