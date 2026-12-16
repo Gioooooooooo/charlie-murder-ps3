@@ -19,7 +19,15 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 * Clients only talk to the host, which passes game data on to the other clients.
 * Reliable messages are numbered, acknowledged and resent. Other messages are sent once, and one
   that arrives late is dropped.
-* Loading a level blocks the game loop, so a silent player is only dropped after 30 seconds.
+* Loading a level blocks the game loop, so a silent player is only dropped after 30 seconds. Time in
+  which a machine was itself loading does not count against the others.
+* Two machines that search at the same moment agree on who hosts: one keeps searching a little longer.
+* Packets start with `CMN2`. Builds from before this format (`CMN1`) cannot see newer ones.
+* The random number in a player's Join packet is part of every later packet. It keeps packets of an
+  earlier visit apart and stops a stranger who knows only the session id. It is not encryption:
+  someone who can read the traffic can forge it.
+* The loader thread does not wait for the other players (threads run inside `Thread.Start`, so it
+  would wait for ever); the machine that has loaded first plays on and the others catch up.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
   up to 16 letters, digits, spaces or underscores. Equal names get a number.
 
@@ -32,6 +40,12 @@ The game depends on this.
   without invitations nobody can join one yet.
 * Adding a second local player to an online session is implemented but untested: the XNA layer signs
   in one profile.
+
+## Automatic tests
+
+`python tests/netplay/run_tests.py` compiles the session layer through cil2c and runs 2 to 4 simulated
+machines in virtual time: lost, repeated, delayed and reordered packets, stalls of 25 s and more,
+quitting, crashing, rejoining, simultaneous searches and hostile packets. It needs no game files.
 
 ## Testing on one PC
 
@@ -49,4 +63,7 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | The same with 15% packet loss in both directions | works |
 | Host quits during a level | the other player gets the game's "session no longer available" message |
 | Two copies of the PS3 build in RPCS3: join, pick characters, play the first scene, one leaves | works, 35 to 59 fps with both running |
+| Four PC copies (`CMN2`): join, pick characters, play the first scene and into the street, three leave | works, all screens agree |
+| Three PC copies (`CMN2`) with 15% packet loss, the same route | works |
+| Going from one load group to another online (for example from the street to the bar) | only the simulated loader thread was tested |
 | Real PS3s | not tried yet |
