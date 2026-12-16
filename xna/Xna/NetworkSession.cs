@@ -413,6 +413,8 @@ namespace Microsoft.Xna.Framework.Net
         {
             long sent = p.Reader.ReadInt64();
             if (!properties.Matches(NetworkSessionProperties.Read(p.Reader)) || !CanJoin(1)) return;
+            // a private game is one whose free slots are all reserved for invited players
+            if (roster.Count >= maxGamers - PrivateGamerSlots) return;
             PacketWriter w = NetTransport.Begin(NetPacketType.Found, p.Id);
             w.Write(sent);
             w.Write(id);

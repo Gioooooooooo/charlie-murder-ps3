@@ -21,14 +21,15 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
   that arrives late is dropped.
 * Loading a level blocks the game loop, so a silent player is only dropped after 30 seconds.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
-  up to 15 letters, digits, spaces or underscores. Equal names get a number.
+  up to 16 letters, digits, spaces or underscores. Equal names get a number.
 
 Subscribing to `GamerJoined` calls the handler for every player already in the session, as in XNA.
 The game depends on this.
 
 ## Not done
 
-* Invitations, and play over the internet.
+* Invitations, and play over the internet. Private games (Custom Match) never answer a search, so
+  without invitations nobody can join one yet.
 * Adding a second local player to an online session is implemented but untested: the XNA layer signs
   in one profile.
 
@@ -47,4 +48,5 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | Two PC copies: join, pick characters, play the first scene and the level after it | works, both screens agree |
 | The same with 15% packet loss in both directions | works |
 | Host quits during a level | the other player gets the game's "session no longer available" message |
-| PS3 build | compiles; not yet run with two players |
+| Two copies of the PS3 build in RPCS3: join, pick characters, play the first scene, one leaves | works, 35 to 59 fps with both running |
+| Real PS3s | not tried yet |

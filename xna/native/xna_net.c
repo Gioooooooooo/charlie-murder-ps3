@@ -220,8 +220,8 @@ cil_string* xna_net_player_name(void)
             fclose(f);
         }
     }
-    /* a gamertag: up to 15 characters the game's fonts have */
-    for (i = 0; src[i] && n < 15; i++) {
+    /* up to 16 characters (a CellLink handle) that the game's fonts have */
+    for (i = 0; src[i] && n < 16; i++) {
         char c = src[i];
         if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == ' ') name[n++] = c;
     }
