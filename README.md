@@ -20,6 +20,18 @@ and no Microsoft runtime.**
 > | **Real PS3**, hand-played | 52,238 | **56.9** | 59.7 | 70 % | 29.0 | on, 0 underruns |
 > | RPCS3 (LLVM, Vulkan, i5-1235U), scripted | 9,000 | 58.6 | 60.0 | 83 % | 21.5 | silent build |
 
+![Frame rate on a real PS3 over a 52,238-frame session: mostly 60 fps, one 90-second stretch at 30 fps](docs/benchmarks/ps3_fps.svg)
+
+| | | |
+| :---: | :---: | :---: |
+| ![Title screen at 60 fps](docs/benchmarks/01-title-screen.png) | ![Main menu at 60 fps](docs/benchmarks/02-main-menu.png) | ![Character select at 60 fps](docs/benchmarks/03-character-select.png) |
+| Title screen | Main menu | Character select |
+| ![Opening level in hell](docs/benchmarks/04-hell-tutorial.png) | ![Street scene with the band](docs/benchmarks/05-street-crowd.png) | ![Street fight with zombies](docs/benchmarks/06-street-frame-drop.png) |
+| Opening level | Street, after the opening cutscene | First street level, the heaviest scene measured |
+
+<sub>Screenshots: the PS3 build running in RPCS3, with RPCS3's performance overlay at the top
+left ([details](docs/BENCHMARKS.md#screenshots)). The chart is from the real console.</sub>
+
 ### Make a PS3 `.pkg` from your own copy (Windows)
 
 Download **CharlieMurderPS3-PKG-Builder.zip** from [Releases](../../releases), unzip it, and drag

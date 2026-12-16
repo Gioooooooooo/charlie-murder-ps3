@@ -59,6 +59,8 @@ The game logs one line every 300 frames (about 5 s). Each FPS value is the avera
   the game drew 52,200 frames, so the game's fixed 60 Hz time step caught up during slow
   stretches instead of slowing the game down.
 
+![Frame rate on a real PS3 over a 52,238-frame session](benchmarks/ps3_fps.svg)
+
 Raw samples: [`benchmarks/ps3_fps_samples.csv`](benchmarks/ps3_fps_samples.csv) (frame, fps).
 
 ## RPCS3
