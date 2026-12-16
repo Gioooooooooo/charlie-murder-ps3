@@ -64,6 +64,10 @@ namespace Microsoft.Xna.Framework
         private TimeSpan targetElapsedTime = new TimeSpan(166667);
         private bool fixedTimeStep = true;
         private int frame;
+        private readonly GameTime gameTime = new GameTime();
+        private TimeSpan total = TimeSpan.Zero;
+        private long last, accumulated;
+        private bool lockstep;
 
         public Game()
         {
@@ -124,70 +128,83 @@ namespace Microsoft.Xna.Framework
             Native.Log("xna: Game.Run: entering the game loop");
             BeginRun();
 
-            GameTime gameTime = new GameTime();
-            TimeSpan total = TimeSpan.Zero;
-            long target = targetElapsedTime.Ticks;
-            long last = Native.Ticks();
-            long accumulated = target;   // the first frame updates once
+            last = Native.Ticks();
+            accumulated = targetElapsedTime.Ticks;   // the first frame updates once
             // Test automation (lockstep=1): one Update of TargetElapsedTime per frame whatever the
             // real time, so a scripted run is the same sequence of game steps on every machine
             // and build (slower than real time when the machine is slow, faster with novsync).
-            bool lockstep = Native.AutomationLockstep();
-            while (!exitRequested && !Native.QuitRequested())
-            {
-                long now = Native.Ticks();
-                long delta = now - last;
-                if (delta < 0) delta = 0;
-                last = now;
-                if (lockstep)
-                {
-                    total = total + targetElapsedTime;
-                    gameTime.Set(total, targetElapsedTime, false);
-                    Update(gameTime);
-                }
-                else if (fixedTimeStep)
-                {
-                    accumulated += delta;
-                    if (accumulated < target)
-                    {
-                        int waitUs = (int)((target - accumulated) / 10);
-                        if (waitUs > 1000) Native.SleepMicroseconds(waitUs - 500);
-                        continue;
-                    }
-                    // XNA catches up with several Updates, then gives up and reports running slowly.
-                    int updates = 0;
-                    bool slow = accumulated > target * 2;
-                    while (accumulated >= target && updates < 4 && !exitRequested)
-                    {
-                        total = total + targetElapsedTime;
-                        gameTime.Set(total, targetElapsedTime, slow);
-                        Update(gameTime);
-                        accumulated -= target;
-                        updates++;
-                    }
-                    if (accumulated >= target) accumulated = 0;   // drop the backlog
-                }
-                else
-                {
-                    TimeSpan el = new TimeSpan(delta);
-                    total = total + el;
-                    gameTime.Set(total, el, false);
-                    Update(gameTime);
-                }
-                if (exitRequested) break;
-                if (BeginDraw())
-                {
-                    Draw(gameTime);
-                    EndDraw();
-                }
-                if (graphicsDeviceManager != null) graphicsDeviceManager.GraphicsDevice.Present();
-                Native.FrameEnd(frame);
-                frame++;
-            }
+            lockstep = Native.AutomationLockstep();
+            Microsoft.Xna.Framework.Net.NetworkSession.FrameWhileWaiting = FrameWhileWaiting;
+            while (!Ending) Tick();
             Microsoft.Xna.Framework.Net.NetworkSession.LeaveCurrent();
             EndRun();
             UnloadContent();
             Native.Log("xna: Game.Run: exit after " + frame.ToString() + " frames");
+        }
+
+        private bool Ending { get { return exitRequested || Native.QuitRequested(); } }
+
+        /// <summary>One frame from inside Update, for a thread that waits for something only the game
+        /// loop can bring (threads run inside Thread.Start). False when the game is ending.</summary>
+        private bool FrameWhileWaiting()
+        {
+            while (!Ending) if (Tick()) return !Ending;
+            return false;
+        }
+
+        /// <summary>The Updates that are due, then a Draw. False when it is too early for an Update.</summary>
+        private bool Tick()
+        {
+            long target = targetElapsedTime.Ticks;
+            long now = Native.Ticks();
+            long delta = now - last;
+            if (delta < 0) delta = 0;
+            last = now;
+            if (lockstep)
+            {
+                Step(targetElapsedTime, false);
+            }
+            else if (fixedTimeStep)
+            {
+                accumulated += delta;
+                if (accumulated < target)
+                {
+                    int waitUs = (int)((target - accumulated) / 10);
+                    if (waitUs > 1000) Native.SleepMicroseconds(waitUs - 500);
+                    return false;
+                }
+                // XNA catches up with several Updates, then gives up and reports running slowly.
+                int updates = 0;
+                bool slow = accumulated > target * 2;
+                while (accumulated >= target && updates < 4 && !exitRequested)
+                {
+                    accumulated -= target;
+                    updates++;
+                    Step(targetElapsedTime, slow);
+                }
+                if (accumulated >= target) accumulated = 0;   // drop the backlog
+            }
+            else
+            {
+                Step(new TimeSpan(delta), false);
+            }
+            if (exitRequested) return true;
+            if (BeginDraw())
+            {
+                Draw(gameTime);
+                EndDraw();
+            }
+            if (graphicsDeviceManager != null) graphicsDeviceManager.GraphicsDevice.Present();
+            Native.FrameEnd(frame);
+            frame++;
+            return true;
+        }
+
+        private void Step(TimeSpan elapsed, bool slow)
+        {
+            total = total + elapsed;
+            gameTime.Set(total, elapsed, slow);
+            Update(gameTime);
         }
 
         public void Dispose() { }

@@ -190,23 +190,66 @@ namespace Microsoft.Xna.Framework
         }
 
         private static bool loaded;
-        private static void LoaderThread()
+        /// <summary>A loader that waits until every other player has reported, as games write it. Returns
+        /// the number of milliseconds it waited, or -1 when it never ended. Deaf: it missed the reports.</summary>
+        private static int LoadAndWait(Node me, bool deaf = false)
         {
-            // a loader that waits until no remote player is still loading, as games write it
-            Node[] n = Lobby(3, 11);
+            long began = World.Now;
             loaded = false;
             Thread t = new Thread(delegate ()
             {
-                for (int i = 0; i < 1000; i++)
+                for (int i = 0; i < 4000; i++)
                 {
                     bool waiting = false;
-                    foreach (NetworkGamer g in n[1].Session.RemoteGamers) waiting = true;
+                    foreach (NetworkGamer g in me.Session.RemoteGamers)
+                        if (!me.From.ContainsKey(g.Id) || me.From[g.Id].Reliable == 0 || deaf) waiting = true;
                     if (!waiting) { loaded = true; return; }
                 }
             });
             t.Start();
-            Check(loaded, "a loader thread that waits for the other players never ends");
-            Check(n[1].Session.RemoteGamers.Count == 2, "the game itself still sees them");
+            return loaded ? (int)((World.Now - began) / World.Ms) : -1;
+        }
+
+        private static void LoaderThread()
+        {
+            Node[] n = Lobby(3, 11);
+            n[0].SendReliable(10);
+            long slow = World.Now + 5000 * World.Ms;      // when the third machine has loaded
+            NetworkSession.FrameWhileWaiting = delegate
+            {
+                World.Step();
+                if (World.Now >= slow && n[2].SentReliable == 0) n[2].SendReliable(10);
+                return true;
+            };
+            int ms = LoadAndWait(n[1]);
+            Check(ms >= 5000 && ms < 6000, "waits for the slow player, " + T(ms) + " ms");
+            Check(n[1].Session.RemoteGamers.Count == 2, "the game still sees both");
+
+            bool ending = false;
+            NetworkSession.FrameWhileWaiting = delegate { World.Step(); return !ending; };
+            n = Lobby(2, 15);
+            n[0].Traffic = true;
+            World.Run(1000);
+            ms = LoadAndWait(n[1], true);
+            Check(ms >= 5000 && ms < 8000, "does not wait for a player who plays on, " + T(ms) + " ms");
+
+            n = Lobby(3, 12);
+            n[0].SendReliable(10);
+            World.Run(100);
+            n[2].Leave();
+            ms = LoadAndWait(n[1]);
+            Check(ms >= 0 && ms < 2000, "does not wait for a player who leaves, " + T(ms) + " ms");
+
+            n = Lobby(2, 13);
+            n[0].Leave();
+            ms = LoadAndWait(n[1]);
+            Check(ms >= 0 && ms < 2000 && n[1].State == Node.Ended, "does not wait in a session that ends, " + T(ms) + " ms");
+
+            n = Lobby(2, 14);
+            ending = true;
+            ms = LoadAndWait(n[1]);
+            Check(ms >= 0 && ms < 100, "does not keep a game that is ending, " + T(ms) + " ms");
+            Check(n[1].Session.RemoteGamers.Count == 1, "the game itself still sees the other player");
         }
 
         private static void BadNetwork()

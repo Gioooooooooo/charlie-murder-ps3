@@ -39,6 +39,7 @@ namespace Microsoft.Xna.Framework.Net
         internal byte Player;         // PlayerIndex on its own machine
         internal bool Announced;      // GamerJoined has been raised
         internal bool Gone;
+        internal long HeardSince, HeardLast;      // the current run of game data without a long gap
         internal NetworkGamer(string tag, byte id, NetworkMachine machine) : base(tag) { this.id = id; this.machine = machine; }
         public byte Id { get { return id; } }
         public bool IsGuest { get { return false; } }
@@ -64,7 +65,14 @@ namespace Microsoft.Xna.Framework.Net
         public SignedInGamer SignedInGamer { get { return signedInGamer; } }
 
         internal bool HasData { get { return senders.Count > 0; } }
-        internal void Deliver(byte[] payload, NetworkGamer sender) { data.Enqueue(payload); senders.Enqueue(sender); }
+        internal void Deliver(byte[] payload, NetworkGamer sender)
+        {
+            long now = Native.Ticks();
+            if (now - sender.HeardLast > NetworkSession.LongGap) sender.HeardSince = now;
+            sender.HeardLast = now;
+            data.Enqueue(payload);
+            senders.Enqueue(sender);
+        }
 
         public bool IsDataAvailable
         {

@@ -199,7 +199,14 @@ namespace Microsoft.Xna.Framework.Net
         private readonly GamerCollection<NetworkGamer> allGamers, remoteGamers;
         private readonly GamerCollection<LocalNetworkGamer> localGamers;
         private static readonly GamerCollection<NetworkGamer> nobody = new GamerCollection<NetworkGamer>(new List<NetworkGamer>());
-        private readonly Thread gameThread = Thread.CurrentThread;
+        private static Thread gameThread;      // the thread that calls Update
+        /// <summary>Runs one frame of the game, network included; false when the game is ending. Set by Game.Run.</summary>
+        internal static WaitingFrame FrameWhileWaiting;
+        internal delegate bool WaitingFrame();
+        internal const long LongGap = 2 * NetTransport.Second;
+        private const long LoadedAfter = 5 * NetTransport.Second;
+        private static Thread waiter;          // the loader thread that is waiting, and since when
+        private static long waitingSince;
         private readonly List<NetworkGamer> roster = new List<NetworkGamer>();      // all, plus those whose GamerJoined is still to come
         private readonly List<NetworkMachine> machines = new List<NetworkMachine>();
         private readonly List<NetConnection> connections = new List<NetConnection>();
@@ -245,6 +252,7 @@ namespace Microsoft.Xna.Framework.Net
             this.machineId = machineId;
             this.maxGamers = maxGamers;
             this.properties = properties;
+            if (gameThread == null) gameThread = Thread.CurrentThread;
             AllowJoinInProgress = true;
         }
 
@@ -769,11 +777,37 @@ namespace Microsoft.Xna.Framework.Net
 
         public GamerCollection<NetworkGamer> AllGamers { get { return allGamers; } }
         /// <summary>
-        /// Empty on any other thread than the game's. The runtime runs a thread to its end inside Start, so a
-        /// loader thread that waits until every remote player has reported would wait for ever: the reports
-        /// arrive in Update, which cannot run meanwhile. Nobody to wait for lets it finish.
+        /// On any other thread than the game's, each call first runs one frame of the game. The runtime runs a
+        /// thread to its end inside Start, so a loader thread that asks until every remote player has reported
+        /// would otherwise wait for ever: the reports arrive in Update. Empty there once there is nothing left
+        /// to wait for, because the session is over or the game is ending.
+        /// A machine that loads is silent, so a player who has kept sending for some seconds of the wait is
+        /// not loading: its report came before this machine began to load, and the game has forgotten it.
         /// </summary>
-        public GamerCollection<NetworkGamer> RemoteGamers { get { return Thread.CurrentThread == gameThread ? remoteGamers : nobody; } }
+        public GamerCollection<NetworkGamer> RemoteGamers
+        {
+            get
+            {
+                Thread loader = Thread.CurrentThread, game = gameThread;
+                if (loader == game) return remoteGamers;
+                if (disposed || FrameWhileWaiting == null) return nobody;
+                if (waiter != loader) { waiter = loader; waitingSince = Native.Ticks(); }
+                bool running;
+                gameThread = loader;      // the frame runs on this thread
+                try { running = FrameWhileWaiting(); }
+                finally { gameThread = game; }
+                if (!running || disposed) return nobody;
+                long now = Native.Ticks();
+                List<NetworkGamer> loading = new List<NetworkGamer>();
+                for (int i = 0; i < remote.Count; i++)
+                {
+                    NetworkGamer g = remote[i];
+                    bool playing = now - g.HeardLast <= LongGap && now - Math.Max(g.HeardSince, waitingSince) > LoadedAfter;
+                    if (!playing) loading.Add(g);
+                }
+                return new GamerCollection<NetworkGamer>(loading);
+            }
+        }
         public GamerCollection<LocalNetworkGamer> LocalGamers { get { return localGamers; } }
         public bool IsDisposed { get { return disposed; } }
         public bool IsHost { get { return host; } }
