@@ -42,6 +42,17 @@ static uint32_t g_broadcast[MAX_BROADCAST];   /* host byte order */
 static int g_nbroadcast;
 static int g_loss;                            /* testing: percent of sent packets to drop (CM_NET_LOSS, PC) */
 
+#if defined(__PPU__)
+/* into cm_log.txt: on a real console nothing else shows why the network is not there */
+static void net_log(const char* what, int rc, int err)
+{
+    char line[128];
+    int n = snprintf(line, sizeof(line), "net: %s: %d, error %d\n", what, rc, err);
+    cil_platform_write(1, line, (size_t)n);
+    cil_platform_flush();
+}
+#endif
+
 static void make_address(struct sockaddr_in* a, uint32_t ip, int port)
 {
     memset(a, 0, sizeof(*a));
@@ -59,8 +70,12 @@ static int net_start(void)
     if (state) return state > 0;
     state = -1;
 #if defined(__PPU__)
-    if (sysModuleLoad(SYSMODULE_NET) < 0) return 0;
-    if (netInitialize() < 0) return 0;
+    {
+        int rc = sysModuleLoad(SYSMODULE_NET);
+        if (rc < 0) { net_log("sysModuleLoad", rc, 0); return 0; }
+        rc = netInitialize();       /* 0, or an error of either sign */
+        if (rc != 0) { net_log("netInitialize", rc, 0); return 0; }
+    }
 #else
     {
         WSADATA wd;
@@ -98,7 +113,7 @@ int32_t xna_net_open(void)
     if (!net_start()) return 0;
 #if defined(__PPU__)
     g_sock = netSocket(AF_INET, SOCK_DGRAM, 0);
-    if (g_sock < 0) { g_sock = NO_SOCK; return 0; }
+    if (g_sock < 0) { net_log("netSocket", g_sock, net_errno); g_sock = NO_SOCK; return 0; }
     netSetSockOpt(g_sock, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
     netSetSockOpt(g_sock, SOL_SOCKET, SO_NBIO, &on, sizeof(on));
 #else
@@ -108,6 +123,9 @@ int32_t xna_net_open(void)
         u_long nb = 1;
         int size = 256 * 1024;
         setsockopt(g_sock, SOL_SOCKET, SO_BROADCAST, (const char*)&on, sizeof(on));
+        /* Otherwise Windows lets a program bound to one address (RPCS3) take the same port, and
+           that program then gets the packets meant for this one. */
+        setsockopt(g_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&on, sizeof(on));
         setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, (const char*)&size, sizeof(size));
         ioctlsocket(g_sock, FIONBIO, &nb);
     }
@@ -120,7 +138,13 @@ int32_t xna_net_open(void)
         if (bind(g_sock, (struct sockaddr*)&a, sizeof(a)) == 0) break;
 #endif
     }
-    if (i == NET_PORTS) { xna_net_close(); return 0; }
+    if (i == NET_PORTS) {
+#if defined(__PPU__)
+        net_log("netBind", -1, net_errno);
+#endif
+        xna_net_close();
+        return 0;
+    }
     g_port = NET_PORT + i;
     find_broadcast_addresses();
 #if !defined(__PPU__)
@@ -148,7 +172,11 @@ static void send_to(uint32_t ip, int port, const void* data, int len)
     if (g_loss && rand() % 100 < g_loss) return;
     make_address(&a, ip, port);
 #if defined(__PPU__)
-    netSendTo(g_sock, data, (size_t)len, 0, (struct sockaddr*)&a, sizeof(a));
+    {
+        static int failures;
+        int rc = (int)netSendTo(g_sock, data, (size_t)len, 0, (struct sockaddr*)&a, sizeof(a));
+        if (rc < 0 && failures < 8) { failures++; net_log("netSendTo", rc, net_errno); }
+    }
 #else
     sendto(g_sock, (const char*)data, len, 0, (struct sockaddr*)&a, sizeof(a));
 #endif
