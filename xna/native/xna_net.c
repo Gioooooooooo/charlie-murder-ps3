@@ -123,6 +123,9 @@ int32_t xna_net_open(void)
         u_long nb = 1;
         int size = 256 * 1024;
         setsockopt(g_sock, SOL_SOCKET, SO_BROADCAST, (const char*)&on, sizeof(on));
+        /* Otherwise Windows lets a program bound to one address (RPCS3) take the same port, and
+           that program then gets the packets meant for this one. */
+        setsockopt(g_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&on, sizeof(on));
         setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, (const char*)&size, sizeof(size));
         ioctlsocket(g_sock, FIONBIO, &nb);
     }
