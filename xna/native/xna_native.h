@@ -75,4 +75,13 @@ int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, floa
                     float* lt, float* rt);
 void xna_pad_vibrate(int32_t index, float left, float right);
 
+/* network (xna_net.c) */
+int32_t xna_net_open(void);
+void xna_net_close(void);
+int32_t xna_net_port(void);
+void xna_net_send(uint32_t ip, int32_t port, cil_array* data, int32_t len);
+void xna_net_broadcast(cil_array* data, int32_t len);
+int32_t xna_net_receive(cil_array* buf, uint32_t* ip, int32_t* port);
+cil_string* xna_net_player_name(void);
+
 #endif /* XNA_NATIVE_H */

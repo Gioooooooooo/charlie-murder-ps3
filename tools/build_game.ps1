@@ -66,16 +66,16 @@ if (Has 'pc') {
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
     $out = "$Work\pc"
     New-Item -ItemType Directory -Force $out | Out-Null
-    $opt = if ($DebugC) { '/Od /Zi' } else { '/O2' }
+    $opt = if ($DebugC) { '/Od /Zi' } else { '/O2 /Zi' }
     $src = @(Get-ChildItem "$Work\gen\game*.c" | ForEach-Object FullName) + (Get-ChildItem "$repo\runtime\*.c", "$repo\runtime\platform\*.c" | ForEach-Object FullName) +
-           @("$repo\xna\native\xna_native.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c") +
+           @("$repo\xna\native\xna_native.c", "$repo\xna\native\xna_net.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c") +
            @("$repo\xna\native\audio\cmaudio.c", "$repo\xna\native\audio\cmaudio_pc.c")   # audio: docs/AUDIO.md
     $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\rsx`" /I`"$repo\xna\native\audio`" /I`"$Work\gen`""
     # /bigobj: the generated file has more sections than the default COFF limit.
     # /fp:precise /fp:contract- : no FMA contraction, float results as in .NET.
     $cl = "cl /nologo /MP $opt /bigobj /W1 /std:c11 /fp:precise /D_CRT_SECURE_NO_WARNINGS $inc /F8388608 " +
           "/Fo`"$out\\`" /Fd`"$out\\`" /Fe`"$out\charlie.exe`" " + (($src | ForEach-Object { "`"$_`"" }) -join ' ') +
-          ' /link /STACK:8388608 opengl32.lib user32.lib gdi32.lib winmm.lib'
+          ' /link /DEBUG /OPT:REF /STACK:8388608 opengl32.lib user32.lib gdi32.lib winmm.lib ws2_32.lib'
     cmd /c "call `"$vcvars`" >nul && $cl"
     if ($LASTEXITCODE) { throw "MSVC build failed ($LASTEXITCODE)" }
     Write-Output "built $out\charlie.exe"

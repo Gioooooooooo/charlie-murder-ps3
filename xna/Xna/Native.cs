@@ -20,6 +20,15 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_save_path")] internal static extern string SavePath();
         [RuntimeImport("xna_make_dir")] internal static extern void MakeDir(string path);
 
+        // ---- network: UDP, addresses and ports in host byte order
+        [RuntimeImport("xna_net_open")] internal static extern int NetOpen();
+        [RuntimeImport("xna_net_close")] internal static extern void NetClose();
+        [RuntimeImport("xna_net_port")] internal static extern int NetPort();
+        [RuntimeImport("xna_net_send")] internal static extern void NetSend(uint ip, int port, byte[] data, int length);
+        [RuntimeImport("xna_net_broadcast")] internal static extern void NetBroadcast(byte[] data, int length);
+        [RuntimeImport("xna_net_receive")] internal static extern int NetReceive(byte[] buffer, out uint ip, out int port);
+        [RuntimeImport("xna_net_player_name")] internal static extern string NetPlayerName();
+
         // ---- device
         [RuntimeImport("xna_gfx_init")] internal static extern int GfxInit(int width, int height, int vsync);
         [RuntimeImport("xna_gfx_clear")] internal static extern void Clear(uint options, uint color, float depth, int stencil);

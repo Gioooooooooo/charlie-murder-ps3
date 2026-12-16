@@ -184,6 +184,7 @@ namespace Microsoft.Xna.Framework
                 Native.FrameEnd(frame);
                 frame++;
             }
+            Microsoft.Xna.Framework.Net.NetworkSession.LeaveCurrent();
             EndRun();
             UnloadContent();
             Native.Log("xna: Game.Run: exit after " + frame.ToString() + " frames");

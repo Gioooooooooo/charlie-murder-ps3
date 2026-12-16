@@ -1,12 +1,15 @@
 /*
  * crash_pc.c - PC debugging aid: on a fatal exception (access violation, stack overflow, ...)
  * print the exception code, the faulting address and a symbolised stack trace (DbgHelp + the
- * program's PDB) to stderr. Not part of the PS3 build.
+ * program's PDB) to stderr. With CM_TRACE_THROWS=1 in the environment, also print where every
+ * managed exception is thrown (the game catches and ignores many). Not part of the PS3 build.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "cil_runtime.h"
 
 #pragma comment(lib, "dbghelp.lib")
 
@@ -60,9 +63,27 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static void trace_throw(cil_object* ex)
+{
+    static int ready, count;
+    void* frames[14];
+    int i, n;
+    if (count++ > 200) return;
+    if (!ready) {
+        ready = 1;
+        SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+        SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    }
+    n = CaptureStackBackTrace(2, 14, frames, NULL);
+    fprintf(stderr, "throw: %s\n", ex->type->name);
+    for (i = 0; i < n; i++) print_frame(GetCurrentProcess(), (DWORD64)frames[i] - 1, i);
+    fflush(stderr);
+}
+
 void xna_pc_install_crash_handler(void)
 {
     ULONG guarantee = 64 * 1024;   /* room to report a stack overflow */
     SetThreadStackGuarantee(&guarantee);
     SetUnhandledExceptionFilter(crash_filter);
+    if (getenv("CM_TRACE_THROWS")) cil_on_throw = trace_throw;
 }

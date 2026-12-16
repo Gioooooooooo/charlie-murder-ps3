@@ -40,7 +40,7 @@ BASEFLAGS = -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-var
 CFLAGS    = -O2 $(BASEFLAGS)
 LDFLAGS   = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS      := -lrsx -lgcm_sys -lio -lusb -lsysutil -laudio -lrt -llv2 -lm
+LIBS      := -lrsx -lgcm_sys -lio -lusb -lnet -lsysmodule -lsysutil -laudio -lrt -llv2 -lm
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 

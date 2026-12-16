@@ -1,7 +1,8 @@
-// Microsoft.Xna.Framework.GamerServices (+ the Xdk extensions): a local, offline profile.
-// One gamer is signed in on PlayerIndex.One (the 360 always has the profile that started the
-// title signed in); nothing is signed in to LIVE, there are no friends, leaderboards are
-// empty, the Guide never shows and the title is the full (non-trial) version.
+// Microsoft.Xna.Framework.GamerServices (+ the Xdk extensions): one local profile, signed in on
+// PlayerIndex.One (the 360 always has the profile that started the title signed in). It counts as
+// signed in to LIVE and may play online, because sessions work over the local network
+// (NetworkSession.cs). There are no friends, leaderboards are empty, the Guide never shows and the
+// title is the full (non-trial) version.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -41,7 +42,7 @@ namespace Microsoft.Xna.Framework.GamerServices
 
     public sealed class GamerPrivileges
     {
-        public bool AllowOnlineSessions { get { return false; } }
+        public bool AllowOnlineSessions { get { return true; } }
         public bool AllowPurchaseContent { get { return false; } }
         public bool AllowCommunication { get { return false; } }
         public bool AllowProfileViewing { get { return false; } }
@@ -90,7 +91,7 @@ namespace Microsoft.Xna.Framework.GamerServices
                 if (signedInGamers == null)
                 {
                     List<SignedInGamer> l = new List<SignedInGamer>();
-                    l.Add(new SignedInGamer("Player", PlayerIndex.One));
+                    l.Add(new SignedInGamer(Native.NetPlayerName(), PlayerIndex.One));
                     signedInGamers = new SignedInGamerCollection(l);
                 }
                 return signedInGamers;
@@ -98,9 +99,15 @@ namespace Microsoft.Xna.Framework.GamerServices
         }
     }
 
-    public class GamerCollection<T> : ReadOnlyCollection<T> where T : Gamer
+    public class GamerCollection<T> : ReadOnlyCollection<T>, IEnumerable<Gamer> where T : Gamer
     {
         internal GamerCollection(IList<T> list) : base(list) { }
+
+        // games use a GamerCollection<NetworkGamer> as an IEnumerable<Gamer>; cil2c has no covariance
+        IEnumerator<Gamer> IEnumerable<Gamer>.GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
 
         public new GamerCollectionEnumerator GetEnumerator() { return new GamerCollectionEnumerator(this); }
 
@@ -180,7 +187,7 @@ namespace Microsoft.Xna.Framework.GamerServices
 
         public PlayerIndex PlayerIndex { get { return index; } }
         public bool IsGuest { get { return false; } }
-        public bool IsSignedInToLive { get { return false; } }
+        public bool IsSignedInToLive { get { return true; } }
         public int PartySize { get { return 0; } }
         public GamerPresence Presence { get { return presence; } }
         public GamerPrivileges Privileges { get { return privileges; } }

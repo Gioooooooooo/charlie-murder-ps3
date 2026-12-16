@@ -1,6 +1,5 @@
-// Microsoft.Xna.Framework.Net: no network. Creating, finding or joining a session fails with
-// NetworkNotAvailableException, as XNA does when no LIVE or system link connection exists;
-// the asynchronous forms complete at once and fail in their End* call.
+// Microsoft.Xna.Framework.Net: players, packets and session descriptions. The session itself is in
+// NetworkSession.cs, the wire protocol in NetTransport.cs, the sockets in xna/native/xna_net.c.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -26,31 +25,74 @@ namespace Microsoft.Xna.Framework.Net
 
     public sealed class NetworkMachine
     {
+        internal readonly byte Id;
+        internal NetworkMachine(byte id) { Id = id; }
         public void RemoveFromSession() { }
+        // games tell machines apart by hash code, so two must never be equal by chance
+        public override int GetHashCode() { return 1000 + Id; }
     }
 
     public class NetworkGamer : Gamer
     {
         private readonly byte id;
-        internal NetworkGamer(string tag, byte id) : base(tag) { this.id = id; }
+        private readonly NetworkMachine machine;
+        internal byte Player;         // PlayerIndex on its own machine
+        internal bool Announced;      // GamerJoined has been raised
+        internal bool Gone;
+        internal NetworkGamer(string tag, byte id, NetworkMachine machine) : base(tag) { this.id = id; this.machine = machine; }
         public byte Id { get { return id; } }
         public bool IsGuest { get { return false; } }
-        public bool IsHost { get { return true; } }
-        public bool IsLocal { get { return true; } }
+        public bool IsHost { get { return machine.Id == NetworkSession.HostMachine; } }
+        public bool IsLocal { get { return this is LocalNetworkGamer; } }
         public bool IsTalking { get { return false; } }
         public bool IsReady { get; set; }
-        public NetworkMachine Machine { get { return new NetworkMachine(); } }
+        public NetworkMachine Machine { get { return machine; } }
     }
 
     public sealed class LocalNetworkGamer : NetworkGamer
     {
         private readonly SignedInGamer signedInGamer;
-        internal LocalNetworkGamer(SignedInGamer g, byte id) : base(g.Gamertag, id) { signedInGamer = g; }
+        private readonly NetworkSession session;
+        private readonly Queue<byte[]> data = new Queue<byte[]>();
+        private readonly Queue<NetworkGamer> senders = new Queue<NetworkGamer>();
+
+        internal LocalNetworkGamer(NetworkSession session, SignedInGamer g, string tag, byte id, NetworkMachine machine) : base(tag, id, machine)
+        {
+            this.session = session;
+            signedInGamer = g;
+        }
         public SignedInGamer SignedInGamer { get { return signedInGamer; } }
-        public bool IsDataAvailable { get { return false; } }
-        public int ReceiveData(PacketReader data, out NetworkGamer sender) { sender = null; return 0; }
-        public void SendData(PacketWriter data, SendDataOptions options, NetworkGamer recipient) { data.Reset(); }
-        public void SendData(PacketWriter data, SendDataOptions options) { data.Reset(); }
+
+        internal void Deliver(byte[] payload, NetworkGamer sender) { data.Enqueue(payload); senders.Enqueue(sender); }
+
+        public bool IsDataAvailable
+        {
+            get
+            {
+                while (senders.Count > 0 && senders.Peek().Gone) { senders.Dequeue(); data.Dequeue(); }
+                return senders.Count > 0 && senders.Peek().Announced;
+            }
+        }
+        public int ReceiveData(PacketReader reader, out NetworkGamer sender)
+        {
+            if (!IsDataAvailable) { sender = null; return 0; }
+            byte[] payload = data.Dequeue();
+            sender = senders.Dequeue();
+            reader.Load(payload);
+            return payload.Length;
+        }
+        public void SendData(PacketWriter writer, SendDataOptions options, NetworkGamer recipient)
+        {
+            if (recipient == null) throw new ArgumentNullException("recipient");
+            session.SendGameData(this, recipient, writer.ToArray(), options);
+            writer.Reset();
+        }
+        public void SendData(PacketWriter writer, SendDataOptions options)
+        {
+            byte[] payload = writer.ToArray();
+            for (int i = 0; i < session.AllGamers.Count; i++) session.SendGameData(this, session.AllGamers[i], payload, options);
+            writer.Reset();
+        }
         public void SendPartyInvites() { }
     }
 
@@ -61,6 +103,14 @@ namespace Microsoft.Xna.Framework.Net
         PacketReader(MemoryStream ms) : base(ms) { this.ms = ms; }
         public int Length { get { return (int)ms.Length; } }
         public int Position { get { return (int)ms.Position; } set { ms.Position = value; } }
+        internal void Load(byte[] data) { Load(data, data.Length); }
+        internal void Load(byte[] data, int length)
+        {
+            ms.SetLength(0);
+            ms.Position = 0;
+            ms.Write(data, 0, length);
+            ms.Position = 0;
+        }
     }
 
     public class PacketWriter : BinaryWriter
@@ -71,33 +121,71 @@ namespace Microsoft.Xna.Framework.Net
         public int Length { get { return (int)ms.Length; } }
         public int Position { get { return (int)ms.Position; } set { ms.Position = value; } }
         internal void Reset() { ms.SetLength(0); ms.Position = 0; }
+        internal byte[] ToArray() { return ms.ToArray(); }
     }
 
     public sealed class QualityOfService
     {
-        public TimeSpan AverageRoundtripTime { get { return TimeSpan.Zero; } }
-        public bool IsAvailable { get { return false; } }
+        private readonly TimeSpan roundtrip;
+        internal QualityOfService(TimeSpan roundtrip) { this.roundtrip = roundtrip; }
+        public TimeSpan AverageRoundtripTime { get { return roundtrip; } }
+        public bool IsAvailable { get { return true; } }
     }
 
     public sealed class AvailableNetworkSession
     {
-        public QualityOfService QualityOfService { get { return new QualityOfService(); } }
+        internal uint Ip;
+        internal int Port;
+        internal uint SessionId;
+        internal QualityOfService Quality;
+        internal string Host;
+        internal int Gamers;
+        internal NetworkSessionProperties Properties;
+        internal List<SignedInGamer> Joining;      // who searched; they are the ones who join
+        internal AvailableNetworkSession() { }
+        public QualityOfService QualityOfService { get { return Quality; } }
+        public string HostGamertag { get { return Host; } }
+        public int CurrentGamerCount { get { return Gamers; } }
+        public NetworkSessionProperties SessionProperties { get { return Properties; } }
     }
 
     public sealed class AvailableNetworkSessionCollection : ReadOnlyCollection<AvailableNetworkSession>, IDisposable
     {
-        internal AvailableNetworkSessionCollection() : base(new List<AvailableNetworkSession>()) { }
+        internal AvailableNetworkSessionCollection(List<AvailableNetworkSession> l) : base(l) { }
         public void Dispose() { }
     }
 
     public class NetworkSessionProperties
     {
-        private readonly Dictionary<int, int?> values = new Dictionary<int, int?>();
+        private const int Size = 8;
+        private readonly bool[] set = new bool[Size];
+        private readonly int[] values = new int[Size];
         public NetworkSessionProperties() { }
         public int? this[int index]
         {
-            get { int? v; return values.TryGetValue(index, out v) ? v : null; }
-            set { values[index] = value; }
+            get { if (set[index]) return values[index]; return null; }
+            set { set[index] = value.HasValue; values[index] = value.HasValue ? value.Value : 0; }
+        }
+
+        internal void Write(PacketWriter w)
+        {
+            int mask = 0;
+            for (int i = 0; i < Size; i++) if (set[i]) mask |= 1 << i;
+            w.Write((byte)mask);
+            for (int i = 0; i < Size; i++) if (set[i]) w.Write(values[i]);
+        }
+        internal static NetworkSessionProperties Read(PacketReader r)
+        {
+            NetworkSessionProperties p = new NetworkSessionProperties();
+            int mask = r.ReadByte();
+            for (int i = 0; i < Size; i++) if ((mask & (1 << i)) != 0) { p.set[i] = true; p.values[i] = r.ReadInt32(); }
+            return p;
+        }
+        /// <summary>Every property the search sets must be equal in the session.</summary>
+        internal bool Matches(NetworkSessionProperties search)
+        {
+            for (int i = 0; i < Size; i++) if (search.set[i] && (!set[i] || values[i] != search.values[i])) return false;
+            return true;
         }
     }
 
@@ -120,56 +208,5 @@ namespace Microsoft.Xna.Framework.Net
         private readonly NetworkSessionEndReason reason;
         public NetworkSessionEndedEventArgs(NetworkSessionEndReason endReason) { reason = endReason; }
         public NetworkSessionEndReason EndReason { get { return reason; } }
-    }
-
-    public sealed class NetworkSession : IDisposable
-    {
-        private bool disposed;
-        private readonly GamerCollection<NetworkGamer> allGamers = new GamerCollection<NetworkGamer>(new List<NetworkGamer>());
-        private readonly GamerCollection<NetworkGamer> remoteGamers = new GamerCollection<NetworkGamer>(new List<NetworkGamer>());
-        private readonly GamerCollection<LocalNetworkGamer> localGamers = new GamerCollection<LocalNetworkGamer>(new List<LocalNetworkGamer>());
-        private NetworkSession() { }
-
-        public static event EventHandler<InviteAcceptedEventArgs> InviteAccepted;
-        public event EventHandler<GameStartedEventArgs> GameStarted;
-        public event EventHandler<GameEndedEventArgs> GameEnded;
-        public event EventHandler<GamerJoinedEventArgs> GamerJoined;
-        public event EventHandler<GamerLeftEventArgs> GamerLeft;
-        public event EventHandler<NetworkSessionEndedEventArgs> SessionEnded;
-
-        static Exception Offline() { return new NetworkNotAvailableException(); }
-
-        public static NetworkSession Create(NetworkSessionType sessionType, int maxLocalGamers, int maxGamers) { throw Offline(); }
-        public static NetworkSession JoinInvited(int maxLocalGamers) { throw Offline(); }
-        public static IAsyncResult BeginCreate(NetworkSessionType sessionType, IEnumerable<SignedInGamer> localGamers, int maxGamers, int privateGamerSlots, NetworkSessionProperties sessionProperties, AsyncCallback callback, object asyncState)
-        { return CompletedAsyncResult.Run(callback, asyncState, null); }
-        public static IAsyncResult BeginFind(NetworkSessionType sessionType, IEnumerable<SignedInGamer> localGamers, NetworkSessionProperties searchProperties, AsyncCallback callback, object asyncState)
-        { return CompletedAsyncResult.Run(callback, asyncState, null); }
-        public static IAsyncResult BeginJoin(AvailableNetworkSession availableSession, AsyncCallback callback, object asyncState)
-        { return CompletedAsyncResult.Run(callback, asyncState, null); }
-        public static IAsyncResult BeginJoinInvited(IEnumerable<SignedInGamer> localGamers, AsyncCallback callback, object asyncState)
-        { return CompletedAsyncResult.Run(callback, asyncState, null); }
-        public static NetworkSession EndCreate(IAsyncResult result) { throw Offline(); }
-        public static AvailableNetworkSessionCollection EndFind(IAsyncResult result) { throw Offline(); }
-        public static NetworkSession EndJoin(IAsyncResult result) { throw Offline(); }
-        public static NetworkSession EndJoinInvited(IAsyncResult result) { throw Offline(); }
-
-        public void AddLocalGamer(SignedInGamer gamer) { }
-        public void StartGame() { }
-        public void EndGame() { }
-        public void Update() { }
-        public void Dispose() { disposed = true; }
-
-        public GamerCollection<NetworkGamer> AllGamers { get { return allGamers; } }
-        public GamerCollection<NetworkGamer> RemoteGamers { get { return remoteGamers; } }
-        public GamerCollection<LocalNetworkGamer> LocalGamers { get { return localGamers; } }
-        public bool IsDisposed { get { return disposed; } }
-        public bool IsHost { get { return true; } }
-        public bool AllowJoinInProgress { get; set; }
-        public int MaxGamers { get { return 4; } }
-        public int PrivateGamerSlots { get; set; }
-        public NetworkSessionState SessionState { get { return NetworkSessionState.Lobby; } }
-        public TimeSpan SimulatedLatency { get; set; }
-        public float SimulatedPacketLoss { get; set; }
     }
 }

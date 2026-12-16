@@ -59,7 +59,7 @@ function Put($rel) {
 'builder\build-pkg.ps1', 'builder\setup-wsl.ps1',
 'tools\extract_package.py', 'tools\stfs_extract.py', 'tools\convert_content.py',
 'content', 'runtime', 'ps3\build_game.sh', 'ps3\charlie',
-'xna\native\xna_native.c', 'xna\native\xna_native.h', 'xna\native\xbox_pad.c', 'xna\native\xbox_pad.h',
+'xna\native\xna_native.c', 'xna\native\xna_native.h', 'xna\native\xna_net.c', 'xna\native\xbox_pad.c', 'xna\native\xbox_pad.h',
 'xna\native\rsx', 'xna\native\audio', 'LICENSE' | ForEach-Object { Put $_ }
 Copy-Item "$PSScriptRoot\Make Charlie Murder PKG.bat" $dst
 Copy-Item "$PSScriptRoot\README.txt" $dst

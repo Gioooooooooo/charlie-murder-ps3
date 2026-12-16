@@ -46,10 +46,13 @@ static CIL_NORETURN void cil_unhandled(cil_object* ex)
     cil_platform_exit(-532462766);           /* 0xE0434352, what .NET returns on Windows */
 }
 
+void (*cil_on_throw)(cil_object* ex);
+
 void cil_throw(void* ex)
 {
     cil_exframe* f;
     if (!ex) ex = cil_glue_new_exception(CIL_EX_NULLREF);   /* `throw null` */
+    if (cil_on_throw) cil_on_throw((cil_object*)ex);
     f = cil_cur_frame;
     if (!f) cil_unhandled((cil_object*)ex);
     cil_cur_frame = f->prev;      /* the frame is consumed by the landing */

@@ -123,6 +123,7 @@ typedef struct cil_exframe {
 } cil_exframe;
 
 extern CIL_THREAD_LOCAL cil_exframe* cil_cur_frame;
+extern void (*cil_on_throw)(cil_object* ex);   /* debugging: called for every exception thrown, or NULL */
 CIL_NORETURN void cil_throw(void* ex);
 CIL_NORETURN void cil_throw_kind(int kind);
 void cil_abstract_method(void);

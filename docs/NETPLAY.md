@@ -1,0 +1,50 @@
+# LAN co-op
+
+The game's own online menus work over the local network: **Xbox LIVE Match > Quick Match** joins an
+open game on the LAN, or hosts one if there is none. No server or account is needed.
+
+`Microsoft.Xna.Framework.Net` is implemented in the XNA layer, so the game itself is unchanged:
+
+| File | Contents |
+| --- | --- |
+| `xna/Xna/NetworkSession.cs` | Creating, finding and joining sessions; the player list; events |
+| `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
+| `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
+| `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3 |
+
+## How it works
+
+* UDP, the first free port of 3174 to 3177, so several copies can run on one PC. Searching is a
+  broadcast to all four ports.
+* Clients only talk to the host, which passes game data on to the other clients.
+* Reliable messages are numbered, acknowledged and resent. Other messages are sent once, and one
+  that arrives late is dropped.
+* Loading a level blocks the game loop, so a silent player is only dropped after 30 seconds.
+* A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
+  up to 15 letters, digits, spaces or underscores. Equal names get a number.
+
+Subscribing to `GamerJoined` calls the handler for every player already in the session, as in XNA.
+The game depends on this.
+
+## Not done
+
+* Invitations, and play over the internet.
+* Adding a second local player to an online session is implemented but untested: the XNA layer signs
+  in one profile.
+
+## Testing on one PC
+
+Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, if wanted:
+
+| Variable | Effect |
+| --- | --- |
+| `CM_PLAYER_NAME` | the player's name |
+| `CM_NET_LOSS=15` | drop 15% of the packets sent |
+| `CM_TRACE_THROWS=1` | print where every managed exception is thrown, also the ones the game ignores |
+
+| Check (2026-12-16) | Result |
+| --- | --- |
+| Two PC copies: join, pick characters, play the first scene and the level after it | works, both screens agree |
+| The same with 15% packet loss in both directions | works |
+| Host quits during a level | the other player gets the game's "session no longer available" message |
+| PS3 build | compiles; not yet run with two players |
