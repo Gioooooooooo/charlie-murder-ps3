@@ -28,6 +28,12 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 * The random number in a player's Join packet is part of every later packet. It keeps packets of an
   earlier visit apart and stops a stranger who knows only the session id. It is not encryption:
   someone who can read the traffic can forge it.
+* The game does not check what other players send, so a damaged message can end in an exception that the
+  game never catches. While others are (or just were) in the session, the XNA layer drops that message and
+  goes on. The host removes a player who keeps sending such messages; if the game goes on failing without
+  a message to blame, the session ends. Any other exception still ends the program.
+* A player who acknowledges nothing is dropped before the resend queue fills the memory.
+* File names that contain a NUL or lead out of the title folder with `..` cannot be opened.
 * The loader thread does not wait for the other players (threads run inside `Thread.Start`, so it
   would wait for ever); the machine that has loaded first plays on and the others catch up.
 * A player's name is the first line of `player_name.txt` in the title folder (`USRDIR` on the PS3),
@@ -48,6 +54,8 @@ The game depends on this.
 `python tests/netplay/run_tests.py` compiles the session layer through cil2c and runs 2 to 4 simulated
 machines in virtual time: lost, repeated, delayed and reordered packets, stalls of 25 s and more,
 quitting, crashing, rejoining, simultaneous searches and hostile packets. It needs no game files.
+With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
+`python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 
 ## Testing on one PC
 

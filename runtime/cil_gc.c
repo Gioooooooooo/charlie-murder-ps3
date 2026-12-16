@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define CIL_GC_LARGE ((size_t)64 << 10)
 #define GC_SIZE(h) ((size_t)((h)->info >> 2))
 
 static cil_gchdr* g_objects;
@@ -84,7 +85,13 @@ void* cil_gc_alloc(const cil_type* t, size_t size)
     if (!h) {
         cil_gc_collect();
         h = (cil_gchdr*)calloc(1, sizeof(cil_gchdr) + size);
-        if (!h) { fputs("cil gc: out of memory\n", stderr); abort(); }
+        if (!h) {
+            /* A size nobody can serve (a length from a damaged file or packet) is an error of the
+               caller, as in .NET. When even small objects do not fit, nothing can go on. */
+            if (size >= CIL_GC_LARGE) cil_throw_kind(CIL_EX_OUTOFMEMORY);
+            fputs("cil gc: out of memory\n", stderr);
+            abort();
+        }
     }
     h->info = (uintptr_t)size << 2;
     h->next = g_objects;
@@ -192,7 +199,7 @@ static void mark_conservative(uintptr_t w)
     if (w >= start && w < start + GC_SIZE(h)) mark((void*)start);
 }
 
-static void scan_range(const char* lo, const char* hi)
+static CIL_NO_ASAN void scan_range(const char* lo, const char* hi)
 {
     uintptr_t p = ((uintptr_t)lo + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
     for (; p + sizeof(void*) <= (uintptr_t)hi; p += sizeof(void*))

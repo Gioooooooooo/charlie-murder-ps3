@@ -79,6 +79,7 @@ void xna_pad_vibrate(int32_t index, float left, float right);
 int32_t xna_net_open(void);
 void xna_net_close(void);
 int32_t xna_net_port(void);
+uint32_t xna_net_random(void);
 void xna_net_send(uint32_t ip, int32_t port, cil_array* data, int32_t len);
 void xna_net_broadcast(cil_array* data, int32_t len);
 int32_t xna_net_receive(cil_array* buf, uint32_t* ip, int32_t* port);

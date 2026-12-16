@@ -51,13 +51,31 @@ static int is_absolute(const uint16_t* c, int32_t n)
     return 0;
 }
 
-/* UTF-16 path -> UTF-8 (malloc'd), resolved against the root */
+/* A path that fopen would cut short at a NUL, or a relative one that climbs out of the root. */
+static int is_forbidden(const uint16_t* c, int32_t n)
+{
+    int32_t i, start = 0, depth = 0;
+    int relative = !is_absolute(c, n);
+    for (i = 0; i <= n; i++) {
+        int32_t len = i - start;
+        if (i < n && c[i] == 0) return 1;
+        if (i < n && c[i] != '/' && c[i] != '\\') continue;
+        if (len == 2 && c[start] == '.' && c[start + 1] == '.') { if (--depth < 0 && relative) return 1; }
+        else if (len > 0 && !(len == 1 && c[start] == '.')) depth++;
+        start = i + 1;
+    }
+    return 0;
+}
+
+/* UTF-16 path -> UTF-8 (malloc'd), resolved against the root; NULL if it is forbidden */
 char* cil_io_resolve(cil_string* s)
 {
     int32_t i, k = 0;
     const char* root = cil_io_root();
     size_t rl = strlen(root);
-    char* p = (char*)malloc((size_t)s->length * 3 + rl + 1);
+    char* p;
+    if (is_forbidden(s->chars, s->length)) return NULL;
+    p = (char*)malloc((size_t)s->length * 3 + rl + 1);
     if (!p) return NULL;
     if (!is_absolute(s->chars, s->length)) {
         memcpy(p, root, rl);

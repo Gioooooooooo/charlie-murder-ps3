@@ -336,7 +336,9 @@ int64_t cil_file_seek(int32_t h, int64_t off, int32_t origin);
 int64_t cil_file_length(int32_t h);
 void cil_file_close(int32_t h);
 uint8_t cil_file_exists(cil_string* path);
-/* Root folder for relative paths (see cil_io.c); cil_io_resolve returns a malloc'd UTF-8 path. */
+/* Root folder for relative paths (see cil_io.c); cil_io_resolve returns a malloc'd UTF-8 path,
+   or NULL for one that contains a NUL or leaves the root with "..": a name from a save file or another
+   player must not reach other files. */
 void cil_io_set_root(const char* root);
 const char* cil_io_root(void);
 char* cil_io_resolve(cil_string* path);

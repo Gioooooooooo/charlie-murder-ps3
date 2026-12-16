@@ -172,8 +172,9 @@ int32_t cil_array_length(cil_array* a)
 
 cil_string* cil_new_string(int32_t len)
 {
-    size_t sz = offsetof(cil_string, chars) + sizeof(uint16_t) * ((size_t)len + 1);
-    cil_string* s = (cil_string*)cil_gc_alloc(cil_td_string, sz);
+    cil_string* s;
+    if (len < 0) cil_throw_kind(CIL_EX_ARGUMENTOUTOFRANGE);
+    s = (cil_string*)cil_gc_alloc(cil_td_string, offsetof(cil_string, chars) + sizeof(uint16_t) * ((size_t)len + 1));
     s->length = len;
     return s;
 }
@@ -188,26 +189,19 @@ static cil_string* str_ascii(const char* p, size_t n)
 
 cil_string* cil_string_from_utf8(const char* p)
 {
-    /* two passes: count UTF-16 units, then decode */
+    /* never more UTF-16 units than bytes, also for damaged UTF-8 */
     const unsigned char* s = (const unsigned char*)p;
-    size_t i = 0, n = 0;
+    size_t i = 0, n = strlen(p);
     cil_string* r;
-    while (s[i]) {
-        unsigned c = s[i];
-        if (c < 0x80) i += 1;
-        else if ((c & 0xE0) == 0xC0) i += 2;
-        else if ((c & 0xF0) == 0xE0) i += 3;
-        else { i += 4; n++; }      /* surrogate pair */
-        n++;
-    }
+    if (n > INT32_MAX) cil_throw_kind(CIL_EX_OUTOFMEMORY);
     r = cil_new_string((int32_t)n);
-    i = 0; n = 0;
+    n = 0;
     while (s[i]) {
         uint32_t c = s[i];
         if (c < 0x80) { i += 1; }
         else if ((c & 0xE0) == 0xC0 && s[i + 1]) { c = ((c & 0x1F) << 6) | (s[i + 1] & 0x3F); i += 2; }
         else if ((c & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) { c = ((c & 0x0F) << 12) | ((s[i + 1] & 0x3F) << 6) | (s[i + 2] & 0x3F); i += 3; }
-        else if (s[i + 1] && s[i + 2] && s[i + 3]) {
+        else if (c >= 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
             c = ((c & 0x07) << 18) | ((s[i + 1] & 0x3F) << 12) | ((s[i + 2] & 0x3F) << 6) | (s[i + 3] & 0x3F);
             i += 4;
             c -= 0x10000;

@@ -47,7 +47,13 @@ namespace Microsoft.Xna.Framework.Net
             return random;
         }
 
-        internal static uint NewId() { Open(); return NextRandom(); }
+        /// <summary>A session id or a token. Nobody may be able to work out the next one from those he has seen.</summary>
+        internal static uint NewId()
+        {
+            Open();
+            uint id = Native.NetRandom();
+            return id != 0 ? id : NextRandom();
+        }
 
         internal static PacketWriter Begin(NetPacketType type, uint id)
         {
@@ -114,6 +120,8 @@ namespace Microsoft.Xna.Framework.Net
         private const int MaxPart = 1100;              // below the Ethernet packet size with all headers
         private const int SendWindow = 48, ReceiveWindow = 256;
         private const int MaxMessage = 256 * 1024;
+        private const int MaxWaiting = 8 * 1024 * 1024;      // bytes; far more than a game sends while the other side loads
+        private const int PartOverhead = 100;                // what a part takes beside its data, about
         private const long KeepAlive = 500 * NetTransport.Millisecond;
         private const byte PartNone = 0, PartReliable = 1, PartReliableLast = 2, PartUnreliable = 3;
 
@@ -134,6 +142,7 @@ namespace Microsoft.Xna.Framework.Net
         internal readonly uint Token;      // from the Join packet
         internal byte[] Accepted;     // host: the answer, for when it was lost
         internal bool Heard;          // it has sent something since it joined
+        internal bool Stuck;          // it goes on sending but does not acknowledge: drop it before the memory is full
         internal long LastReceived = Native.Ticks();
 
         private readonly uint session;
@@ -141,6 +150,7 @@ namespace Microsoft.Xna.Framework.Net
         private readonly Part[] early = new Part[ReceiveWindow];      // received ahead of a missing part
         private readonly Queue<NetMessage> messages = new Queue<NetMessage>();
         private readonly PacketWriter assembling = new PacketWriter();
+        private int waiting;          // bytes in unacknowledged
         private int nextReliable, nextUnreliable, expected, lastUnreliable = -1;
         private bool mustAcknowledge, skipping;
         private long lastSent;
@@ -163,6 +173,8 @@ namespace Microsoft.Xna.Framework.Net
         internal void SendReliable(byte[] message)
         {
             if (message.Length > MaxMessage) throw new NetworkException("Message too long.");
+            if (waiting > MaxWaiting) Stuck = true;
+            if (Stuck) return;
             int offset = 0;
             do
             {
@@ -174,6 +186,7 @@ namespace Microsoft.Xna.Framework.Net
                 offset += p.Length;
                 p.Last = offset == message.Length;
                 unacknowledged.Add(p);
+                waiting += p.Length + PartOverhead;
                 if (unacknowledged.Count <= SendWindow) Transmit(p, Native.Ticks());
             } while (offset < message.Length);
         }
@@ -271,6 +284,7 @@ namespace Microsoft.Xna.Framework.Net
                 if (p.Tries == 0 || (p.Number >= next && (bit < 0 || bit > 31 || (ahead & (1u << bit)) == 0))) { i++; continue; }
                 if (p.Tries == 1) roundtrip += (Math.Min(now - p.Sent, NetTransport.Second) - roundtrip) / 8;
                 unacknowledged.RemoveAt(i);
+                waiting -= p.Length + PartOverhead;
             }
             // what is missing although later parts arrived was lost
             int newest = next;

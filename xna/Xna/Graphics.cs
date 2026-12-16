@@ -465,6 +465,7 @@ namespace Microsoft.Xna.Framework.Graphics
 
     public class SpriteBatch : GraphicsResource
     {
+        private static SpriteBatch open;      // between Begin and End
         private readonly GraphicsDevice device;
         private bool inBegin;
         private Effect effect;
@@ -487,6 +488,7 @@ namespace Microsoft.Xna.Framework.Graphics
         {
             if (inBegin) throw new InvalidOperationException("Begin cannot be called again until End has been successfully called.");
             inBegin = true;
+            open = this;
             this.effect = effect;
             device.BlendState = blendState ?? BlendState.AlphaBlend;
             device.SamplerStates[0] = samplerState ?? SamplerState.LinearClamp;
@@ -509,7 +511,11 @@ namespace Microsoft.Xna.Framework.Graphics
             if (effect != null) Native.SetProgram(IntPtr.Zero);
             effect = null;
             inBegin = false;
+            open = null;
         }
+
+        /// <summary>After an exception in the game's Draw: the next frame must be able to call Begin.</summary>
+        internal static void EndOpen() { if (open != null) open.End(); }
 
         private void InternalDraw(Texture2D texture, float dx, float dy, float dw, float dh, bool scaleDestination,
             Rectangle? sourceRectangle, Color color, float rotation, float originX, float originY, SpriteEffects effects)

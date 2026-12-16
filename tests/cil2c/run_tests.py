@@ -108,11 +108,11 @@ def build_tools(work):
     return work / "cil2c-bin" / "cil2c.dll", work / "corlib-bin" / "Cil2C.Corlib.dll"
 
 
-def build_runtime(work, env, cl):
+def build_runtime(work, env, cl, flags=()):
     obj = work / "runtime-obj"
     obj.mkdir(parents=True, exist_ok=True)
     srcs = sorted(str(p) for p in RUNTIME.rglob("*.c"))
-    rc, o, e = run([cl, "/nologo", "/c", "/O2", "/W4", "/WX", "/std:c11", f"/I{RUNTIME}", f"/Fo{obj}\\"] + srcs, env=env)
+    rc, o, e = run([cl, "/nologo", "/c", "/O2", "/W4", "/WX", "/std:c11", *flags, f"/I{RUNTIME}", f"/Fo{obj}\\"] + srcs, env=env)
     if rc != 0:
         print(o + e)
         sys.exit("runtime does not compile cleanly with MSVC (/W4 /WX)")

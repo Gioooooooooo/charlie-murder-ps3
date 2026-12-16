@@ -112,7 +112,7 @@ namespace Microsoft.Xna.Framework.Net
             long sent = p.Reader.ReadInt64();
             s.SessionId = p.Reader.ReadUInt32();
             s.Gamers = p.Reader.ReadByte();
-            s.Host = p.Reader.ReadString();
+            s.Host = NetworkSession.CheckTag(p.Reader.ReadString());
             s.Properties = NetworkSessionProperties.Read(p.Reader);
             s.Joining = gamers;
             long roundtrip = now - sent;
@@ -180,7 +180,10 @@ namespace Microsoft.Xna.Framework.Net
         internal const byte HostMachine = 1;
         private const long Timeout = 30 * NetTransport.Second;      // loading a level stops the game loop for seconds
         private const long NeverHeardTimeout = 8 * NetTransport.Second;      // longer than a JoinOperation lasts
-        private const int MaxTag = 20, MaxPlayersPerMachine = 4;
+        private const int MaxTag = 20, MaxPlayersPerMachine = 4, MostGamers = 31;      // 31 as in XNA
+        private const int MaxJoinsPerSecond = 8;      // a Join is repeated, so one that is ignored only comes later
+        private const int MaxFailures = 10;
+        private const long Aftermath = 5 * NetTransport.Second;
 
         // messages inside a connection
         private const byte MsgGameData = 1, MsgJoined = 2, MsgLeft = 3, MsgState = 4, MsgAddGamer = 5;
@@ -213,9 +216,13 @@ namespace Microsoft.Xna.Framework.Net
         private byte nextGamer = 1, nextMachine = HostMachine + 1;
         private bool disposed, created;
         private readonly uint[] goneTokens = new uint[16];      // host: visits that are over
-        private int goneCount, badPackets;
+        private int goneCount, badPackets, joins;
+        private long joinSecond;
+        internal NetworkGamer Reading;      // who sent the message that the game is reading now
+        private int failures;               // exceptions of the game that nobody's message explains
+        private long lastCompany;           // when another machine was last here
         private long lastUpdate = Native.Ticks();
-        private static NetworkSession current;
+        internal static NetworkSession current;
         private EventHandler<GamerJoinedEventArgs> gamerJoined;
         private float simulatedLoss;
 
@@ -270,6 +277,7 @@ namespace Microsoft.Xna.Framework.Net
             connections.Add(new NetConnection(target.Ip, target.Port, HostMachine, id, token));
             int count = r.ReadByte();
             for (int i = 0; i < count; i++) ReadGamer(r);
+            if (maxGamers > MostGamers) throw new NetworkException("Invalid number of players.");
             if (local.Count == 0) throw new NetworkException("The host left this machine out.");
             created = true;
             current = this;
@@ -394,6 +402,7 @@ namespace Microsoft.Xna.Framework.Net
         public void Update()
         {
             if (disposed) return;
+            Reading = null;
             // while this machine was loading it could not listen: that time does not count as the others' silence
             long now = Native.Ticks(), away = now - lastUpdate;
             if (away > NetTransport.Second)
@@ -408,14 +417,14 @@ namespace Microsoft.Xna.Framework.Net
                 try { Handle(p); } catch (Exception e) { LogBad("packet", e); }
             }
             now = Native.Ticks();
+            if (connections.Count > 0) lastCompany = now;
             for (int i = connections.Count - 1; i >= 0; i--)
             {
                 NetConnection c = connections[i];
                 c.Update(now);
-                if (now - c.LastReceived <= (c.Heard || !host ? Timeout : NeverHeardTimeout)) continue;
-                Native.Log("net: machine " + c.Machine.ToString() + " timed out");
-                c.SendLeave();
-                if (host) RemoveMachine(c); else End(NetworkSessionEndReason.Disconnected);
+                if (!c.Stuck && now - c.LastReceived <= (c.Heard || !host ? Timeout : NeverHeardTimeout)) continue;
+                Native.Log("net: machine " + c.Machine.ToString() + (c.Stuck ? " acknowledges nothing" : " timed out"));
+                Drop(c);
             }
             RaiseChanges();
         }
@@ -429,6 +438,43 @@ namespace Microsoft.Xna.Framework.Net
             state = NetworkSessionState.Ended;
             NetTransport.Loss = 0f;
             Native.Log("net: left the session");
+        }
+
+        /// <summary>This side ends the connection.</summary>
+        private void Drop(NetConnection c)
+        {
+            c.SendLeave();
+            if (host) RemoveMachine(c); else End(NetworkSessionEndReason.Disconnected);
+        }
+
+        // ---- exceptions of the game
+
+        /// <summary>
+        /// The game trusts what other players send: a wrong index in a message ends in an exception that it does
+        /// not catch. Called by Game.Run for an exception that left the game's Update or Draw. True: another
+        /// player can be the cause, go on. The message is then lost, and the host drops a machine that sends more
+        /// such messages; a client can only leave a host that does. Bad values that the game has already
+        /// stored fail later, without a message: then the session ends. Without other players, or for longer than
+        /// they explain, the exception is the game's own.
+        /// </summary>
+        internal static bool Recover(Exception e)
+        {
+            NetworkSession s = current;
+            if (s == null || s.lastCompany == 0 || Native.Ticks() - s.lastCompany > Aftermath) return false;
+            NetworkGamer from = s.Reading;
+            s.Reading = null;
+            s.LogBad(from != null ? "message of " + from.Gamertag : "state", e);
+            if (s.disposed || s.state == NetworkSessionState.Ended) return true;
+            if (from != null && !(from is LocalNetworkGamer))
+            {
+                NetConnection c = s.ConnectionOf(from.Machine.Id);
+                if (++from.Machine.Failures > MaxFailures && c != null) s.Drop(c);
+                return true;
+            }
+            if (++s.failures <= MaxFailures) return true;
+            for (int i = 0; i < s.connections.Count; i++) s.connections[i].SendLeave();
+            s.End(NetworkSessionEndReason.Disconnected);
+            return true;
         }
 
         // ---- packets
@@ -473,7 +519,7 @@ namespace Microsoft.Xna.Framework.Net
 
         private bool CanJoin(int count, int present)
         {
-            return present + count <= maxGamers && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
+            return state != NetworkSessionState.Ended && present + count <= maxGamers && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
         }
 
         private void Forget(uint token) { goneTokens[goneCount++ % goneTokens.Length] = token; }
@@ -508,6 +554,9 @@ namespace Microsoft.Xna.Framework.Net
             NetConnection old = ConnectionAt(p.Ip, p.Port);
             if (old != null && old.Token == nonce) { NetTransport.SendRaw(p.Ip, p.Port, old.Accepted); return; }
             if (IsGone(nonce)) return;      // a copy that took longer than the player's whole visit
+            long now = Native.Ticks();
+            if (now - joinSecond > NetTransport.Second) { joinSecond = now; joins = 0; }
+            if (++joins > MaxJoinsPerSecond) return;
             int count = p.Reader.ReadByte();
             if (count < 1 || count > MaxPlayersPerMachine) throw new NetworkException("Invalid number of players.");
             byte[] players = new byte[count];
@@ -596,10 +645,15 @@ namespace Microsoft.Xna.Framework.Net
 
         // ---- players
 
-        private static string CheckTag(string tag)
+        /// <summary>Only what xna_net_player_name lets through: the game's fonts have no other characters for sure.</summary>
+        internal static string CheckTag(string tag)
         {
             if (tag.Length == 0 || tag.Length > MaxTag) throw new NetworkException("Invalid gamertag.");
-            for (int i = 0; i < tag.Length; i++) if (tag[i] < ' ' || tag[i] > '~') throw new NetworkException("Invalid gamertag.");
+            for (int i = 0; i < tag.Length; i++)
+            {
+                char c = tag[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == ' ')) throw new NetworkException("Invalid gamertag.");
+            }
             return tag;
         }
 
@@ -678,7 +732,7 @@ namespace Microsoft.Xna.Framework.Net
         {
             byte gamer = r.ReadByte(), machine = r.ReadByte(), player = r.ReadByte();
             string tag = CheckTag(r.ReadString());
-            if (InRoster(gamer) == null) AddToRoster(gamer, machine, player, tag);
+            if (InRoster(gamer) == null && roster.Count < maxGamers) AddToRoster(gamer, machine, player, tag);
         }
 
         private void RemoveGamer(NetworkGamer g)

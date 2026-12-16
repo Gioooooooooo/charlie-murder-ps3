@@ -10,6 +10,7 @@
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
 #endif
 #if defined(_WIN32)
+#define _CRT_RAND_S
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
@@ -23,6 +24,7 @@
 #include <sysmodule/sysmodule.h>
 #include <net/net.h>
 #include <net/socket.h>
+#include <lv2/system.h>
 #include <netinet/in.h>
 typedef int sock_t;
 #define NO_SOCK (-1)
@@ -165,6 +167,24 @@ void xna_net_close(void)
 }
 
 int32_t xna_net_port(void) { return g_port; }
+
+/* Session ids and the tokens that prove who a player is: from the system's generator, because the
+   numbers of a simple one can be worked out from those it has already sent. 0 = not available. */
+uint32_t xna_net_random(void)
+{
+    int tries;
+    for (tries = 0; tries < 8; tries++) {
+#if defined(__PPU__)
+        uint32_t v = 0;
+        if (sysGetRandomNumber(&v, sizeof(v)) != 0) return 0;
+#else
+        unsigned int v = 0;
+        if (rand_s(&v) != 0) return 0;
+#endif
+        if (v) return v;
+    }
+    return 0;
+}
 
 static void send_to(uint32_t ip, int port, const void* data, int len)
 {

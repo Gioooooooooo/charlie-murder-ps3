@@ -38,6 +38,13 @@
 #  define CIL_SPILL_REGISTERS() ((void)0)
 #endif
 
+/* The conservative stack scan reads every word of the stack, also what AddressSanitizer guards. */
+#if defined(_MSC_VER) && defined(__SANITIZE_ADDRESS__)
+#  define CIL_NO_ASAN __declspec(no_sanitize_address)
+#else
+#  define CIL_NO_ASAN
+#endif
+
 /* ---- mutex ---- */
 #if defined(__PPU__)
 typedef struct cil_mutex { uint32_t id; } cil_mutex;          /* lv2 sys_mutex_t id */
