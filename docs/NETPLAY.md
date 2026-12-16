@@ -71,6 +71,6 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | Two PC copies, street to bar and back twice, started by the host and by the client, also with 15% packet loss (level changes requested by a test hook, not by walking to the door) | works, same map, players and enemies on both |
 | The same with one machine 8 s slower to load, host or client | the other shows "Waiting", then both continue |
 | The same with a 3 s hiccup of the client during the fade | works; the client waits about 5 s longer |
-| The host quits while the client is still loading | the client gets the "session no longer available" message |
+| The host quits while the client is still loading | no hang; the client plays on alone in the new level without a message (the game itself refuses to pause during a door transition) |
 | World map to another area, then to the bar (hook) | works |
 | Real PS3s | not tried yet |
