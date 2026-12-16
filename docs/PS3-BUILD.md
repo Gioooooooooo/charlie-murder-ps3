@@ -246,7 +246,12 @@ cil_runtime.c:55:1: warning: 'noreturn' function does return
 ```
 
 in `cil_throw`, because this newlib's `longjmp` is not declared `noreturn`.
-## Running on a real PS3 (not tried yet)
+## Running on a real PS3
+
+The game itself has run on a HEN console: its `CMUR00001` folder was copied to
+`/dev_hdd0/game/` over webMAN's FTP server and started from the XMB
+([BENCHMARKS.md](BENCHMARKS.md#real-ps3)). The ways to run `hello_rsx` below have not been
+tried on hardware.
 
 Needs a console that runs unsigned code: **CFW** (e.g. Evilnat) or **HEN** (PS3HEN on a supported official or hybrid firmware).
 

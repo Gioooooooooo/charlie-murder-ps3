@@ -3,7 +3,8 @@
 How `game.exe` becomes a running program on the PC and on the PS3 (in RPCS3), what each
 piece does, and what the runs showed. Everything below was built and run on 2026-12-13 on
 the development PC (12 logical CPUs, Intel Iris Xe, RPCS3 v0.0.42-19984 with firmware 4.93).
-Nothing has run on a real PS3 yet.
+Since then the game has also run on a real PS3 (PS3HEN 4.93) with sound: see
+[BENCHMARKS.md](BENCHMARKS.md#real-ps3).
 
 ## Status
 
@@ -287,16 +288,18 @@ display buffers, depth buffer, render targets and rings.
 1. **Effects.** Compare the translated effects with the PC build of the game frame by frame
    (so far they were checked by eye in the screenshots and by the translator's own simulator
    tests); `main.old` (not loaded by the game) uses runtime loop counts that are not mapped.
-2. **Audio.** All 655 waves are XMA: an XMA decoder (build time first), a mixer on
-   `libaudio`, and the XACT cue/category/variable logic.
+2. **Audio.** Done since this page was written: XMA is decoded at build time
+   (`content/audio_banks.py`, FFmpeg's `xma2` decoder), and `xna/native/audio` mixes on
+   `libaudio` with the XACT cue/category/variable logic.
 3. **Threads.** Real `sys_ppu_thread` threads need a thread-safe collector (safepoints,
    per-thread stacks) and real monitors. Synchronous threads have been enough so far; the
    background texture loader would block if it ever ran before the main loader finished.
-4. **Real hardware.** Everything PS3-side has only run in RPCS3; the next check is a
-   CFW/HEN console (`EBOOT.BIN` is ready for a `.pkg`).
+4. **Real hardware.** Done since this page was written: a 52,238-frame session on a HEN
+   console ([BENCHMARKS.md](BENCHMARKS.md#real-ps3)). Still open there: a 90-second stretch
+   at 30 fps, and installing the `.pkg` the builder makes.
 5. **Video memory.** 214.8 MB of textures in RSX local memory after the first street level
-   (above). cmgfx has no fallback yet: a texture that does not fit fails to load. Next:
-   textures in main memory mapped for the RSX (`GCM_LOCATION_CELL`) when local memory runs
-   short, and releasing groups the game unloads.
+   (above). Since then `cmgfx_memory.c` places a texture that does not fit in main memory
+   mapped for the RSX (on the console: 5 textures, 9.6 MB). Still open: releasing groups the
+   game unloads.
 6. **PC exit.** One PC run hung at process exit (after `Game.Run` returned) while the test
    suite was building in parallel; not reproduced since.

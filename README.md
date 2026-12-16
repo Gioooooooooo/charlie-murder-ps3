@@ -4,14 +4,21 @@
 .NET CIL into native Cell PPU code and drawn by the RSX. It targets a real PS3, with no emulator
 and no Microsoft runtime.**
 
-> **Status: boots to gameplay, work in progress.** The game's CIL, compiled to C by cil2c
-> together with the replacement BCL and XNA layer, runs on a PC (OpenGL) and as a native PS3
-> program in RPCS3: logos, title screen, menus, character select and the first level, at
-> 60 fps, with the game's pixel shaders translated from Xenos microcode. Sound is silent and
-> nothing has run on a real PS3. See [docs/BOOT.md](docs/BOOT.md) and, for frame rates and
-> screenshots in RPCS3, [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Every number in this
-> README comes from a tool in this repository run on the retail package. Nothing here is an
+> **Status: playable on a real PS3, work in progress.** The game's CIL, compiled to C by
+> cil2c together with the replacement BCL and XNA layer, runs as a native PS3 program on a
+> retail console (PS3HEN 4.93), in RPCS3 and on a PC (OpenGL), with the game's pixel shaders
+> translated from Xenos microcode and its XACT audio decoded and mixed on the PPU. A
+> hand-played session on the PS3 ran 52,238 frames (about 15.7 minutes) with sound at an
+> average of 56.9 fps (median 59.7) and no audio underruns. See
+> [docs/BOOT.md](docs/BOOT.md) and, for frame rates, memory and screenshots,
+> [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Every number in this README comes from a tool in
+> this repository run on the retail package or from the game's own log. Nothing here is an
 > estimate.
+>
+> | Benchmark | Frames | Avg FPS | Median | Samples at 59+ fps | Worst sample | Audio |
+> | --- | ---: | ---: | ---: | ---: | ---: | --- |
+> | **Real PS3**, hand-played | 52,238 | **56.9** | 59.7 | 70 % | 29.0 | on, 0 underruns |
+> | RPCS3 (LLVM, Vulkan, i5-1235U), scripted | 9,000 | 58.6 | 60.0 | 83 % | 21.5 | silent build |
 
 ### Make a PS3 `.pkg` from your own copy (Windows)
 
@@ -53,7 +60,7 @@ game code or data: everything is built on your PC from your copy. Details in
 | Replacement-library to-do list | 176 BCL members (8,122 IL sites) and 298 XNA members (16,315 IL sites) | [§4](#4-stage-2-measuring-the-cil) |
 | Xbox 360 textures converted to RSX format | **482 of 487 pixel-identical** to the Steam PC build; the other 5 traced to art differences between the builds | [§6.4](#64-verification-against-the-pc-build) |
 | Effects | 15 of 15 parsed (fx_2_0 container, CTAB) and their Xenos microcode disassembled | [§6.5](#65-effects-and-xenos-microcode) |
-| Audio | 4 of 4 XACT wave/sound bank pairs parsed; 655 wave entries, all XMA | [§6.6](#66-xact-audio) |
+| Audio | 4 of 4 XACT wave/sound bank pairs parsed; 655 wave entries, all XMA, decoded at build time and mixed at run time (64 voices, 48 kHz, streamed music) | [§6.6](#66-xact-audio) |
 | PS3 toolchain | `powerpc64-ps3-elf-gcc` 13.2 + PSL1GHT + `cgcomp` | [§7.1](#71-toolchain) |
 | RSX bring-up | Cg-shaded textured quad, double-buffered with vsync. 60 FPS for 23,326 frames in RPCS3, frame readback checked on the PPU, DualShock input working | [§7.2](#72-rsx-bring-up-ps3hello_rsx) |
 | Runtime portability | `runtime/*.c` compiles with `ppu-gcc -O2 -std=c99 -mcpu=cell` (big-endian, LP64) | [§7.4](#74-runtime-portability) |
@@ -61,7 +68,9 @@ game code or data: everything is built on your PC from your copy. Details in
 | Whole game linked | 178/178 TypeRefs and 747/747 MemberRef rows bound against the corlib and the XNA layer; 8,985 methods compiled to C | [BOOT.md](docs/BOOT.md) |
 | PC boot | logos, title screen, menus, character select and the first level at 60 fps (MSVC `/O2`, OpenGL) | [BOOT.md](docs/BOOT.md#results) |
 | PS3 boot in RPCS3 | the same sequence as a PSL1GHT `EBOOT.BIN` (interpreter PPU); 60 fps on the title screen | [BOOT.md](docs/BOOT.md#ps3-in-rpcs3-interpreter-ppu-vulkan) |
-| RPCS3 benchmarks | LLVM PPU recompiler, Vulkan, i5-1235U + Iris Xe: 59.3 / 59.7 / 57.1 fps average over the menus, the opening level and the first street level (9,000 frames); screenshots with RPCS3's performance overlay | [BENCHMARKS.md](docs/BENCHMARKS.md) |
+| RPCS3 benchmarks | LLVM PPU recompiler, Vulkan, i5-1235U + Iris Xe: 59.3 / 59.7 / 57.1 fps average over the menus, the opening level and the first street level (9,000 frames); screenshots with RPCS3's performance overlay | [BENCHMARKS.md](docs/BENCHMARKS.md#rpcs3) |
+| **Real PS3** | retail console, PS3HEN on 4.93, installed to `dev_hdd0` and started from the XMB. A 52,238-frame session played by hand with a DualShock 3: 56.9 fps average, 59.7 median; managed heap at most 16.5 MB; 208 MB of textures in RSX memory; sound with 0 underruns over 940 s | [BENCHMARKS.md](docs/BENCHMARKS.md#real-ps3) |
+| PS3 `.pkg` builder | drag-and-drop Windows tool ([release](../../releases/tag/builder-v0.1.0)); a run on the retail package produced a finalized 1.39 GB `.pkg` | [builder/README.txt](builder/README.txt) |
 
 ---
 
@@ -336,7 +345,13 @@ and disassemble. Next: translating them into RSX (NV40-class) fragment programs.
 
 The 4 `.xwb` wave banks and 4 `.xsb` sound banks are big-endian XACT. Cue names are mapped to
 waves and cross-checked against the PC build. All 655 waves are **XMA**, the Xbox 360's WMA
-Pro-derived codec, so an XMA2 decoder is on the roadmap.
+Pro-derived codec. [`content/audio_banks.py`](content/audio_banks.py) wraps each wave's XMA2
+packets in a RIFF header and has FFmpeg's `xma2` decoder re-encode them as IMA ADPCM, then
+writes the banks as `.cmwb` (waves, in memory or streamed), `.cmsb` (cues, sounds, events)
+and `.cmgs` (categories, variables, RPC curves). At run time
+[`xna/native/audio`](xna/native/audio) implements XACT's cue logic and a 64-voice software
+mixer that resamples to 48 kHz and outputs through `libaudio` on the PS3. On the console it
+mixes a 5.33 ms block in about 0.2 ms.
 
 ## 7. Stage 5: the PS3 side
 
@@ -406,17 +421,19 @@ against those, so pointer size and byte order are never assumed.
 | # | Milestone | State |
 | --- | --- | --- |
 | M0 | Package extraction, CIL analysis | ✅ done |
-| M1 | Content converter (textures, fonts, effect containers, XACT banks) | ✅ done; shader translation and XMA decoding next |
+| M1 | Content converter (textures, fonts, effect containers, XACT banks) | ✅ done, including shader translation and XMA decoding |
 | M2 | PS3 toolchain and RSX bring-up in RPCS3 | ✅ done |
 | M3 | cil2c + runtime: test suite matches real .NET output on PC | ✅ done (38/38) |
 | M4 | First managed code on the PS3: a cil2c-compiled program printing to the lv2 TTY | ✅ done: the whole game runs as a PS3 program |
-| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | 🔨 graphics (incl. the translated effects), content, input, storage and offline gamer services done; audio silent |
+| M5 | XNA layer: SpriteBatch/Texture2D/RenderTarget2D on GCM, XACT on `libaudio`, GamePad on `ioPad` | ✅ graphics (incl. the translated effects), content, input, storage, offline gamer services and audio done |
 | M6 | Charlie Murder boots on PC through cil2c (replacement BCL + XNA) | ✅ done: menus and the first level at 60 fps |
 | M7 | Charlie Murder boots in RPCS3 | ✅ done: menus and the first level (interpreter PPU) |
-| M8 | Charlie Murder on a real PS3 (CFW/HEN) | ⏳ |
+| M8 | Charlie Murder on a real PS3 (CFW/HEN) | ✅ done: played for 15.7 minutes with sound at 56.9 fps average ([benchmarks](docs/BENCHMARKS.md#real-ps3)) |
 
-Next: decode XMA and mix audio on `libaudio`, real PPU threads with a thread-safe collector,
-a frame-by-frame comparison of the effects with the PC build, and a first run on hardware. Details in [docs/BOOT.md](docs/BOOT.md#gaps-and-next-steps).
+Next: find and fix the stretch where the console drops to 30 fps, real PPU threads with a
+thread-safe collector, a frame-by-frame comparison of the effects with the PC build, PS3 button
+prompts, and installing the builder's `.pkg` on hardware. Details in
+[docs/BOOT.md](docs/BOOT.md#gaps-and-next-steps).
 
 ## 9. Building and reproducing
 
