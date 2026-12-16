@@ -54,7 +54,7 @@ if (Has 'c') {
     Step "c: cil2c game.exe -> gen\game.h, game_data.c, game_NN.c ($Split files)"
     New-Item -ItemType Directory -Force "$Work\gen" | Out-Null
     Remove-Item "$Work\gen\game*.c", "$Work\gen\game*.h" -ErrorAction SilentlyContinue
-    & dotnet "$Work\cil2c\cil2c.dll" -o "$Work\gen\game" --split $Split --include xna_native.h $Game "$Work\bin\Cil2C.Xna.dll" "$Work\bin\Cil2C.Corlib.dll"
+    & dotnet "$Work\cil2c\cil2c.dll" -o "$Work\gen\game" --split $Split --include xna_native.h --include cmaudio.h $Game "$Work\bin\Cil2C.Xna.dll" "$Work\bin\Cil2C.Corlib.dll"
     if ($LASTEXITCODE) { throw 'cil2c failed' }
 }
 
@@ -68,13 +68,14 @@ if (Has 'pc') {
     New-Item -ItemType Directory -Force $out | Out-Null
     $opt = if ($DebugC) { '/Od /Zi' } else { '/O2' }
     $src = @(Get-ChildItem "$Work\gen\game*.c" | ForEach-Object FullName) + (Get-ChildItem "$repo\runtime\*.c", "$repo\runtime\platform\*.c" | ForEach-Object FullName) +
-           @("$repo\xna\native\xna_native.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c")
-    $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\rsx`" /I`"$Work\gen`""
+           @("$repo\xna\native\xna_native.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c") +
+           @("$repo\xna\native\audio\cmaudio.c", "$repo\xna\native\audio\cmaudio_pc.c")   # audio: docs/AUDIO.md
+    $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\rsx`" /I`"$repo\xna\native\audio`" /I`"$Work\gen`""
     # /bigobj: the generated file has more sections than the default COFF limit.
     # /fp:precise /fp:contract- : no FMA contraction, float results as in .NET.
     $cl = "cl /nologo /MP $opt /bigobj /W1 /std:c11 /fp:precise /D_CRT_SECURE_NO_WARNINGS $inc /F8388608 " +
           "/Fo`"$out\\`" /Fd`"$out\\`" /Fe`"$out\charlie.exe`" " + (($src | ForEach-Object { "`"$_`"" }) -join ' ') +
-          ' /link /STACK:8388608 opengl32.lib user32.lib gdi32.lib'
+          ' /link /STACK:8388608 opengl32.lib user32.lib gdi32.lib winmm.lib'
     cmd /c "call `"$vcvars`" >nul && $cl"
     if ($LASTEXITCODE) { throw "MSVC build failed ($LASTEXITCODE)" }
     Write-Output "built $out\charlie.exe"

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <malloc.h>
 #include <unistd.h>
 
@@ -22,6 +23,24 @@ cmgfx_device cmgfx_dev;
 #define FENCE_TIMEOUT_US 3000000u
 
 static u32 align_up(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
+
+static void (*log_fn)(const char *text);
+
+void cmgfx_set_log(void (*fn)(const char *text)) { log_fn = fn; }
+
+void cmgfx_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    memcpy(buf, "cmgfx: ", 7);
+    va_start(ap, fmt);
+    vsnprintf(buf + 7, sizeof(buf) - 7, fmt, ap);
+    va_end(ap);
+    if (log_fn)
+        log_fn(buf);
+    else
+        fputs(buf, stdout);
+}
 
 u64 cmgfx_timebase(void)
 {
@@ -461,6 +480,8 @@ void cmgfx_config_defaults(cmgfx_config *c)
     c->program_ring_size = 256 * 1024;
     c->force_offscreen = 0;
     c->present_filter = CMGFX_FILTER_LINEAR;
+    c->local_limit = 0;
+    c->main_limit = 128 * MB;
 }
 
 static void wait_label_now(u8 index, u32 value)
@@ -512,6 +533,7 @@ int cmgfx_init(const cmgfx_config *cfg_in)
     D.ctx->end = cb_hard_end;
     /* as rsxSetupContextData does: the 32-bit descriptor 16 bytes into the function's OPD */
     D.ctx->callback = (gcmContextCallback)((u64)cmd_buffer_callback + 16);
+    cmgfx_mem_init();   /* texture placement: local memory, then main memory (cmgfx_memory.c) */
 
     /* 2. video mode */
     videoState state;
@@ -659,9 +681,7 @@ void cmgfx_collect(int force)
         cmgfx_texture *t = *pp;
         if (force || cmgfx_fence_passed(t->free_fence)) {
             *pp = t->next_free;
-            if (t->mem)
-                rsxFree(t->mem);
-            D.stats.local_bytes_in_use -= t->size;
+            cmgfx_mem_free(t);
             D.stats.textures_alive--;
             t->magic = 0;
             free(t);

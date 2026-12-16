@@ -71,8 +71,21 @@ CIL_NORETURN void cil_platform_exit(int code);
 const char* cil_platform_getenv(const char* name);
 /* Monotonic time in 100 ns ticks (System.DateTime/Stopwatch/Environment.TickCount). */
 int64_t cil_platform_ticks(void);
+/* Seed of new System.Random(): the ticks, unless a fixed seed was set (test automation makes
+   runs reproducible with one). */
+int32_t cil_platform_random_seed(void);
+void cil_platform_set_random_seed(int32_t seed);
 /* Thread.Sleep */
 void cil_platform_sleep_ms(int32_t ms);
+/* Runs the program (cil2c's generated main passes its body as entry) and returns its result.
+   On the PS3 the body runs on a PPU thread with a CIL_MAIN_STACK_SIZE stack (default 8 MB):
+   lv2 gives the primary thread at most 1 MB, and the compiled game needs more (deep call
+   chains with large frames and setjmp-based exception frames). Elsewhere entry is called
+   directly (the PC build links with an 8 MB stack). */
+int cil_platform_main(int argc, char** argv, int (*entry)(int argc, char** argv));
+/* Stack size of the thread that runs the program (0 if unknown). */
+size_t cil_platform_main_stack_size(void);
+
 /* main()'s arguments, recorded by the generated main before anything else runs
    (on the PS3 argv[0] is the path of the running ELF/SELF: the title folder is next to it). */
 void cil_platform_set_args(int argc, char** argv);

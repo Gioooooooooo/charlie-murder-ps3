@@ -54,27 +54,43 @@ def find_embedded_assembly(img):
         off += 2
 
 
+def xex_command(tool, out_img, xex):
+    """Command line of the XEX2 unpacker: an xexunpack-style script/exe (--raw-image OUT IN) or
+    xorloser's XexTool (-b OUT IN dumps the decrypted, decompressed basefile)."""
+    name = os.path.basename(tool).lower()
+    if name.endswith(".py"):
+        return [sys.executable, tool, "--raw-image", out_img, xex]
+    if name.startswith("xextool"):
+        return [tool, "-b", out_img, xex]
+    return [tool, "--raw-image", out_img, xex]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("package")
+    ap.add_argument("package", help="the LIVE package file, or a folder already extracted from it")
     ap.add_argument("work_dir")
     ap.add_argument("--xexunpack", required=True,
-                    help="path to a XEX2 unpacker script/exe that supports --raw-image OUT IN")
+                    help="XEX2 unpacker: a script/exe that supports --raw-image OUT IN, or XexTool.exe")
     a = ap.parse_args()
 
     work = os.path.abspath(a.work_dir)
     if os.path.commonpath([work, REPO]) == REPO:
         sys.exit("refusing to extract game data inside the repository: pick a WORK_DIR elsewhere")
 
-    game = os.path.join(work, "game")
-    print("[1/3] STFS extract ->", game)
-    Stfs(a.package).extract(game)
+    if os.path.isdir(a.package):
+        game = os.path.abspath(a.package)
+        if not os.path.isfile(os.path.join(game, "game.exe.xex")):
+            sys.exit("%s has no game.exe.xex: give the LIVE package file or the folder extracted from it" % game)
+        print("[1/3] already extracted:", game)
+    else:
+        game = os.path.join(work, "game")
+        print("[1/3] STFS extract ->", game)
+        Stfs(a.package).extract(game)
 
     img_path = os.path.join(work, "unpacked", "game.exe.xex.img")
     os.makedirs(os.path.dirname(img_path), exist_ok=True)
     print("[2/3] XEX unpack ->", img_path)
-    cmd = [a.xexunpack] if not a.xexunpack.endswith(".py") else [sys.executable, a.xexunpack]
-    subprocess.check_call(cmd + ["--raw-image", img_path, os.path.join(game, "game.exe.xex")])
+    subprocess.check_call(xex_command(a.xexunpack, img_path, os.path.join(game, "game.exe.xex")))
 
     img = open(img_path, "rb").read()
     off, size = find_embedded_assembly(img)

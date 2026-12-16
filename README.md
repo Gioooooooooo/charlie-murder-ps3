@@ -13,6 +13,17 @@ and no Microsoft runtime.**
 > README comes from a tool in this repository run on the retail package. Nothing here is an
 > estimate.
 
+### Make a PS3 `.pkg` from your own copy (Windows)
+
+Download **CharlieMurderPS3-PKG-Builder.zip** from [Releases](../../releases), unzip it, and drag
+your Charlie Murder XBLA package (or the folder extracted from it) onto
+`Make Charlie Murder PKG.bat`. It extracts the package, converts the content, compiles the game
+with cil2c and the PS3 toolchain (set up automatically in WSL on first run), and writes
+`Charlie Murder (PS3).pkg` for HEN/CFW consoles and RPCS3. You need your own XEX unpacker
+(e.g. XexTool.exe; nothing here ships keys) and, for sound, FFmpeg. The release contains no
+game code or data: everything is built on your PC from your copy. Details in
+[builder/README.txt](builder/README.txt).
+
 ---
 
 ## Contents

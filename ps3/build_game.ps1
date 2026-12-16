@@ -46,6 +46,10 @@ if ($Stage -contains 'install') {
     New-Item -ItemType Directory -Force "$game\USRDIR" | Out-Null
     Copy-Item "$out\PARAM.SFO" "$game\PARAM.SFO" -Force
     Copy-Item "$out\EBOOT.BIN" "$game\USRDIR\EBOOT.BIN" -Force
+    # XMB icons
+    foreach ($icon in @('ICON0.PNG', 'PIC0.PNG', 'PIC1.PNG')) {
+        if (Test-Path "$out\$icon") { Copy-Item "$out\$icon" "$game\$icon" -Force }
+    }
     $title = "$Work\title"
     Get-ChildItem $title -Directory | Where-Object { $_.Name -notin @('Content', 'shots', 'save') } | ForEach-Object {
         robocopy $_.FullName "$game\USRDIR\$($_.Name)" /E /NJH /NJS /NFL /NDL | Out-Null

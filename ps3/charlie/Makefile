@@ -8,6 +8,7 @@
 #   runtime/           copy of runtime/ (+ platform/)
 #   xna/               copy of xna/native/xna_native.[ch]
 #   cmgfx/             copy of xna/native/rsx (+ shaders/)
+#   audio/             copy of xna/native/audio (XACT runtime, mixer, libaudio output)
 #   source/            this directory's source/ (process parameters)
 #---------------------------------------------------------------------------------
 .SUFFIXES:
@@ -20,9 +21,9 @@ include $(PSL1GHT)/ppu_rules
 
 TARGET    := charlie
 BUILD     := build
-SOURCES   := source generated runtime runtime/platform xna cmgfx
+SOURCES   := source generated runtime runtime/platform xna cmgfx audio
 SHADERS   := cmgfx/shaders
-INCLUDES  := runtime xna cmgfx
+INCLUDES  := runtime xna cmgfx audio
 
 TITLE     := Charlie Murder (cil2c port)
 APPID     := CMUR00001
@@ -39,7 +40,7 @@ BASEFLAGS = -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-var
 CFLAGS    = -O2 $(BASEFLAGS)
 LDFLAGS   = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS      := -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+LIBS      := -lrsx -lgcm_sys -lio -lusb -lsysutil -laudio -lrt -llv2 -lm
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 

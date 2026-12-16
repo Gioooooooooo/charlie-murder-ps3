@@ -14,6 +14,11 @@ Per input file (output paths mirror the input tree under --out):
     sfx/*.xwb + *.xsb -> sfx/<bank>.bank.json (wave entries with codec, cue names)
     _report.json      -> per-file results and totals
 
+Audio for the runtime (docs/AUDIO.md), with --audio-build: every XMA wave decoded by FFmpeg
+(--ffmpeg, needs the xma2 decoder) into sfx/<bank>.cmwb (IMA ADPCM or --audio-codec pcm16),
+the sound banks into sfx/<bank>.cmsb and the global settings into sfx/<name>.cmgs;
+sfx/_audio_report.json has the sizes and counts. --audio-only skips the XNB files.
+
 --verify compares with the PC oracle (one PNG per texture made by xnb.js from the Steam PC
 build, plus a JSON per XNB; see content/oracle.py): texture level 0 pixel for pixel, and the
 SpriteFont metrics field by field. It also checks that every .rsxt converts back to exactly
@@ -224,8 +229,22 @@ def main(argv=None):
     ap.add_argument("--only", help="only files whose relative path contains this")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--audio-build", action="store_true", help="decode the XMA waves and write the runtime audio banks")
+    ap.add_argument("--audio-only", action="store_true", help="only the audio (implies --audio-build)")
+    ap.add_argument("--audio-codec", default="ima", choices=["ima", "pcm16"])
+    ap.add_argument("--audio-cache", help="folder for decoded waves (reused by later runs)")
+    ap.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"), help="FFmpeg with the xma2 decoder")
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
+    if args.audio_only or args.audio_build:
+        from content import audio_banks
+        sfx = os.path.join(args.game, "sfx")
+        rep = audio_banks.build_all(sfx, os.path.join(args.out, "sfx"), ffmpeg=args.ffmpeg, codec=args.audio_codec,
+                                    jobs=args.jobs, cache_dir=args.audio_cache)
+        with open(os.path.join(args.out, "sfx", "_audio_report.json"), "w", encoding="utf-8") as f:
+            json.dump(rep, f, indent=1)
+        if args.audio_only:
+            return 0
     jobs = []
     for dp, _dn, fn in os.walk(args.game):
         for f in sorted(fn):

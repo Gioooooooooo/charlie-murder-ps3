@@ -76,6 +76,19 @@ char* cil_io_resolve(cil_string* s)
 
 #define path_utf8 cil_io_resolve
 
+static int g_trace;
+void cil_io_set_trace(int on) { g_trace = on; }
+
+static void trace_open(const char* p, int32_t mode, int ok)
+{
+    char line[1200];
+    size_t rl = strlen(g_root);
+    int n;
+    if (rl && strncmp(p, g_root, rl) == 0) p += rl;
+    n = snprintf(line, sizeof(line), "io: open %s%s%s\n", p, mode == 3 ? "" : " (write)", ok ? "" : " - failed");
+    if (n > 0) cil_platform_write(1, line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
+}
+
 /* FileMode: CreateNew=1 Create=2 Open=3 OpenOrCreate=4 Truncate=5 Append=6; FileAccess: Read=1 Write=2 ReadWrite=3.
    Returns a handle >= 0, -1 if the file does not exist, -2 on other errors. */
 int32_t cil_file_open(cil_string* path, int32_t mode, int32_t access)
@@ -88,13 +101,14 @@ int32_t cil_file_open(cil_string* path, int32_t mode, int32_t access)
     p = path_utf8((cil_string*)cil_nullchk(path));
     if (!p) return -2;
     switch (mode) {
-    case 3: f = fopen(p, access == 1 ? "rb" : "r+b"); if (!f) { free(p); return -1; } break;
+    case 3: f = fopen(p, access == 1 ? "rb" : "r+b"); if (!f) { if (g_trace) trace_open(p, mode, 0); free(p); return -1; } break;
     case 1: f = fopen(p, "rb"); if (f) { fclose(f); free(p); return -2; } f = fopen(p, "w+b"); break;
     case 2: case 5: f = fopen(p, "w+b"); break;
     case 4: f = fopen(p, access == 1 ? "rb" : "r+b"); if (!f) f = fopen(p, "w+b"); break;
     case 6: f = fopen(p, "ab"); break;
     default: break;
     }
+    if (g_trace) trace_open(p, mode, f != NULL);
     free(p);
     if (!f) return -2;
     g_files[h] = f;

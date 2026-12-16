@@ -289,3 +289,470 @@ def read_global_settings_header(data: bytes) -> dict:
     e = _endian(data[:4], b"XGSF")
     tool, fmt = struct.unpack_from(e + "HH", data, 4)
     return {"big_endian": e == ">", "tool_version": tool, "format_version": fmt}
+
+
+# =====================================================================================
+# Full parse: global settings (categories, variables, RPC curves) and sound banks
+# (sounds, tracks, events, variation tables). Field order and sizes follow FAudio's FACT
+# (FACT_internal.c), which reads both byte orders; every structure below is checked
+# against the file layout (sections are contiguous and entry lengths add up), see
+# check_soundbank_layout().
+# =====================================================================================
+
+import math
+
+# RPC parameters (XACT): 0 volume, 1 pitch, 2 reverb send, 3 filter frequency, 4 filter Q
+RPC_VOLUME, RPC_PITCH, RPC_REVERB, RPC_FILTER_FREQ, RPC_FILTER_Q = range(5)
+
+EVENT_NAMES = {0: "stop", 1: "play_wave", 3: "play_wave_track_variation",
+               4: "play_wave_effect_variation", 6: "play_wave_track_effect_variation",
+               7: "pitch", 8: "volume", 9: "marker", 16: "pitch_repeating",
+               17: "volume_repeating", 18: "marker_repeating"}
+PLAY_EVENTS = (1, 3, 4, 6)
+
+
+def volbyte_to_cb(b: int) -> float:
+    """XACT volume byte -> hundredths of a dB. FACT's fit of the XACT builder's table:
+    3969 * log10(b / 28240) + 8715 (180 -> 0 dB, 255 -> +6 dB, 90 -> -11.9 dB)."""
+    if b <= 0:
+        return -9600.0
+    return max(-9600.0, min(600.0, 3969.0 * math.log10(b / 28240.0) + 8715.0))
+
+
+@dataclass
+class Category:
+    index: int
+    name: str
+    max_instances: int       # 0xff = no limit
+    fade_in_ms: int
+    fade_out_ms: int
+    instance_flags: int      # crossfade type (bits 0-2), max instance behavior (bits 3-7)
+    parent: int              # 0xffff = none
+    volume_cb: float
+    visibility: int          # 1 background music, 2 public
+
+    @property
+    def behavior(self):
+        return self.instance_flags >> 3
+
+
+@dataclass
+class Variable:
+    index: int
+    name: str
+    flags: int               # 1 public, 2 read-only, 4 cue instance (not global), 8 reserved
+    init: float
+    min: float
+    max: float
+
+    @property
+    def is_global(self):
+        return not (self.flags & 4)
+
+
+@dataclass
+class RpcCurve:
+    index: int
+    offset: int              # file offset: sound banks refer to curves by this value
+    variable: int
+    parameter: int
+    points: list             # [(x, y, type)], type 0 linear, 1 fast, 2 slow, 3 sin/cos
+
+
+@dataclass
+class GlobalSettings:
+    big_endian: bool
+    content_version: int
+    tool_version: int
+    categories: list
+    variables: list
+    rpc_curves: list
+    dsp_presets: int
+
+
+def read_global_settings(data: bytes) -> GlobalSettings:
+    """.xgs (XGSF): categories, variables and RPC curves (layout as read by FACT/MonoGame)."""
+    e = _endian(data[:4], b"XGSF")
+    content, tool = struct.unpack_from(e + "HH", data, 4)
+    n_cats, n_vars, _h1, _h2, n_rpc, n_dsp_presets, _n_dsp_params = struct.unpack_from(e + "7H", data, 0x13)
+    (cats_off, vars_off, _cat_hash, cat_name_idx, _var_hash, var_name_idx, _cat_names, _var_names,
+     rpc_off, _dsp_presets_off, _dsp_params_off) = struct.unpack_from(e + "11I", data, 0x21)
+
+    def name_at(index_off, i):
+        noff, = struct.unpack_from(e + "I", data, index_off + 6 * i)
+        return data[noff:data.index(b"\0", noff)].decode("latin-1")
+
+    cats = []
+    for i in range(n_cats):
+        o = cats_off + 10 * i
+        maxi = data[o]
+        fin, fout = struct.unpack_from(e + "HH", data, o + 1)
+        iflags = data[o + 5]
+        parent, = struct.unpack_from(e + "H", data, o + 6)
+        cats.append(Category(i, name_at(cat_name_idx, i), maxi, fin, fout, iflags, parent,
+                             volbyte_to_cb(data[o + 8]), data[o + 9]))
+    vars_ = []
+    for i in range(n_vars):
+        o = vars_off + 13 * i
+        flags = data[o]
+        init, vmin, vmax = struct.unpack_from(e + "fff", data, o + 1)
+        vars_.append(Variable(i, name_at(var_name_idx, i), flags, init, vmin, vmax))
+    curves = []
+    o = rpc_off
+    for i in range(n_rpc if rpc_off != 0xFFFFFFFF else 0):
+        start = o
+        var, = struct.unpack_from(e + "H", data, o)
+        npts = data[o + 2]
+        param, = struct.unpack_from(e + "H", data, o + 3)
+        o += 5
+        pts = []
+        for _ in range(npts):
+            x, y = struct.unpack_from(e + "ff", data, o)
+            pts.append((x, y, data[o + 8]))
+            o += 9
+        curves.append(RpcCurve(i, start, var, param, pts))
+    return GlobalSettings(e == ">", content, tool, cats, vars_, curves, n_dsp_presets)
+
+
+@dataclass
+class WaveRef:
+    bank: int
+    index: int
+    weight: int = 255        # max - min weight byte (track variations)
+
+
+@dataclass
+class Event:
+    type: int
+    timestamp_ms: int
+    random_ms: int
+    flags: int = 0
+    loop_count: int = 0      # 255 = forever
+    position: int = 0
+    angle: int = 0
+    waves: list = field(default_factory=list)      # [WaveRef]
+    variation_type: int = 0  # track variations: 0 ordered, 1 ordered from random, 2 random,
+                             # 3 random without immediate repeats, 4 shuffle
+    new_wave_on_loop: bool = False
+    min_pitch: int = 0       # cents
+    max_pitch: int = 0
+    min_volume_cb: float = 0.0
+    max_volume_cb: float = 0.0
+    min_freq: float = 0.0
+    max_freq: float = 0.0
+    min_q: float = 0.0
+    max_q: float = 0.0
+    variation_flags: int = 0
+    value: dict | None = None  # pitch/volume/marker/stop event settings
+
+
+@dataclass
+class Track:
+    volume_cb: float
+    code: int
+    filter_type: int         # 0 low pass, 2 high pass (FACT), 0xff = no filter
+    filter_q: int            # Q * 3
+    filter_freq: int
+    rpc: list = field(default_factory=list)
+    events: list = field(default_factory=list)
+
+
+@dataclass
+class Sound:
+    index: int
+    offset: int
+    flags: int
+    category: int
+    volume_cb: float
+    pitch: int               # cents
+    priority: int
+    entry_length: int
+    rpc: list = field(default_factory=list)     # RPC curve file offsets (.xgs)
+    dsp: list = field(default_factory=list)
+    tracks: list = field(default_factory=list)
+
+    @property
+    def complex(self):
+        return bool(self.flags & 1)
+
+
+@dataclass
+class VariationEntry:
+    sound: int | None        # sound index (sound / interactive tables)
+    wave: WaveRef | None     # wave (wave / compact wave tables)
+    weight_min: float
+    weight_max: float
+
+
+@dataclass
+class VariationTable:
+    offset: int
+    type: int                # 0 wave, 1 sound, 3 interactive, 4 compact wave
+    variation_type: int      # bits 0-2 of the flags: ordered, random, ...
+    variable: int
+    entries: list
+
+
+@dataclass
+class FullCue:
+    index: int
+    name: str
+    flags: int
+    sound: int | None        # index into sounds (flags & 4)
+    variation: VariationTable | None
+    instance_limit: int = 0xFF
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    behavior: int = 0        # 0 fail, 1 queue, 2 replace oldest, 3 quietest, 4 lowest priority
+    crossfade: int = 0
+
+
+@dataclass
+class FullSoundBank:
+    big_endian: bool
+    name: str
+    wave_banks: list
+    sounds: list
+    cues: list
+    layout: dict             # section offsets as parsed (for check_soundbank_layout)
+
+
+def _parse_events(data, e, o, se_variation):
+    n = data[o]
+    o += 1
+    events = []
+    for _ in range(n):
+        info, rnd = struct.unpack_from(e + "IH", data, o)
+        sep = data[o + 6]
+        if sep != 0xFF:
+            raise XactError(f"event separator 0x{sep:02x} at 0x{o + 6:x}")
+        o += 7
+        ev = Event(info & 0x1F, (info >> 5) & 0xFFFF, rnd)
+        t = ev.type
+        if t == 0:
+            ev.value = {"flags": data[o]}
+            o += 1
+        elif t in (1, 4):
+            ev.flags = data[o]
+            track, = struct.unpack_from(e + "H", data, o + 1)
+            ev.waves = [WaveRef(data[o + 3], track)]
+            ev.loop_count = data[o + 4]
+            ev.position, ev.angle = struct.unpack_from(e + "HH", data, o + 5)
+            o += 9
+        elif t in (3, 6):
+            ev.flags = data[o]
+            ev.loop_count = data[o + 1]
+            ev.position, ev.angle = struct.unpack_from(e + "HH", data, o + 2)
+            o += 6
+        if t in (4, 6):
+            ev.min_pitch, ev.max_pitch = struct.unpack_from(e + "hh", data, o)
+            ev.min_volume_cb = volbyte_to_cb(data[o + 4])
+            ev.max_volume_cb = volbyte_to_cb(data[o + 5])
+            ev.min_freq, ev.max_freq, ev.min_q, ev.max_q = struct.unpack_from(e + "ffff", data, o + 6)
+            ev.variation_flags, = struct.unpack_from(e + "H", data, o + 22)
+            o += 24
+        if t in (3, 6):
+            word, = struct.unpack_from(e + "I", data, o)
+            count, more = se_variation(word)
+            ev.variation_type = more & 0x0F
+            ev.new_wave_on_loop = bool(more & 0x40)
+            o += 8
+            ev.waves = []
+            for _ in range(count):
+                track, = struct.unpack_from(e + "H", data, o)
+                ev.waves.append(WaveRef(data[o + 2], track, data[o + 4] - data[o + 3]))
+                o += 5
+        elif t in (7, 8, 16, 17):
+            settings = data[o]
+            o += 1
+            if settings & 1:   # ramp
+                iv, sl, sd = struct.unpack_from(e + "fff", data, o)
+                dur, = struct.unpack_from(e + "H", data, o + 12)
+                ev.value = {"ramp": True, "initial": iv, "slope": sl * 100, "slope_delta": sd, "duration": dur}
+                o += 14
+            else:              # equation
+                eflags = data[o]
+                v1, v2 = struct.unpack_from(e + "ff", data, o + 1)
+                o += 14
+                ev.value = {"ramp": False, "flags": eflags, "value1": v1, "value2": v2}
+                if t in (16, 17):
+                    ev.value["repeats"], ev.value["frequency"] = struct.unpack_from(e + "HH", data, o)
+                    o += 4
+        elif t in (9, 18):
+            marker, = struct.unpack_from(e + "I", data, o)
+            ev.value = {"marker": marker}
+            o += 4
+            if t == 18:
+                ev.value["repeats"], ev.value["frequency"] = struct.unpack_from(e + "HH", data, o)
+                o += 4
+        elif t not in (0, 1, 3, 4, 6):
+            raise XactError(f"unknown event type {t} at 0x{o:x}")
+        events.append(ev)
+    return events, o
+
+
+def _parse_sound(data, e, o, index, se_variation):
+    start = o
+    flags = data[o]
+    cat, = struct.unpack_from(e + "H", data, o + 1)
+    vol = volbyte_to_cb(data[o + 3])
+    pitch, = struct.unpack_from(e + "h", data, o + 4)
+    prio = data[o + 6]
+    length, = struct.unpack_from(e + "H", data, o + 7)
+    o += 9
+    s = Sound(index, start, flags, cat, vol, pitch, prio, length)
+    if flags & 1:
+        ntracks = data[o]
+        o += 1
+        s.tracks = [Track(0.0, 0, 0xFF, 0, 0) for _ in range(ntracks)]
+    else:
+        track, = struct.unpack_from(e + "H", data, o)
+        wb = data[o + 2]
+        o += 3
+        s.tracks = [Track(0.0, 0, 0xFF, 0, 0, events=[Event(1, 0, 0, waves=[WaveRef(wb, track)])])]
+    if flags & 0x0E:
+        rstart = o
+        rlen, = struct.unpack_from(e + "H", data, o)
+        o += 2
+        if flags & 2:
+            n = data[o]
+            s.rpc = list(struct.unpack_from(e + f"{n}I", data, o + 1))
+            o += 1 + 4 * n
+        if flags & 4:
+            for t in s.tracks:
+                n = data[o]
+                t.rpc = list(struct.unpack_from(e + f"{n}I", data, o + 1))
+                o += 1 + 4 * n
+        o = rstart + rlen
+    if flags & 0x10:
+        n = data[o + 2]
+        s.dsp = list(struct.unpack_from(e + f"{n}I", data, o + 3))
+        o += 3 + 4 * n
+    if flags & 1:
+        for t in s.tracks:
+            t.volume_cb = volbyte_to_cb(data[o])
+            t.code, fdata, t.filter_freq = struct.unpack_from(e + "IHH", data, o + 1)
+            t.filter_type = (fdata >> 1) & 0x02 if fdata & 1 else 0xFF
+            t.filter_q = (fdata >> 8) & 0xFF
+            o += 9
+        for t in s.tracks:
+            if o != t.code:
+                raise XactError(f"sound {index}: track events at 0x{o:x}, expected 0x{t.code:x}")
+            t.events, o = _parse_events(data, e, o, se_variation)
+    if o != start + length:
+        raise XactError(f"sound {index} at 0x{start:x}: parsed {o - start} bytes, entry length {length}")
+    return s, o
+
+
+def _variation_word_order(data, e):
+    """How a u16 count + flags pair packed in a u32 reads in this byte order. PC banks store
+    the u32 little-endian (count in the low half); FACT reads 360 banks with the same u32
+    rule. Returned as a function word -> (count, flags)."""
+    return lambda w: (w & 0xFFFF, (w >> 16) & 0xFFFF)
+
+
+def read_soundbank_full(data: bytes) -> FullSoundBank:
+    e = _endian(data[:4], b"SDBK")
+    n_simple, n_complex, _u, n_total = struct.unpack_from(e + "HHHH", data, 19)
+    n_wb = data[27]
+    n_sounds, = struct.unpack_from(e + "H", data, 28)
+    (simple_off, complex_off, names_off, _u3, var_off, trans_off, wbnames_off, hash_off, hashvals_off,
+     sounds_off) = struct.unpack_from(e + "10I", data, 34)
+    name = data[74:138].split(b"\0", 1)[0].decode("latin-1")
+    wbs = [data[wbnames_off + 64 * i:wbnames_off + 64 * (i + 1)].split(b"\0", 1)[0].decode("latin-1")
+           for i in range(n_wb)]
+    word = _variation_word_order(data, e)
+    sounds = []
+    by_off = {}
+    o = sounds_off
+    for i in range(n_sounds):
+        s, o = _parse_sound(data, e, o, i, word)
+        by_off[s.offset] = i
+        sounds.append(s)
+    sounds_end = o
+    names = []
+    for i in range(n_total):
+        noff, = struct.unpack_from(e + "I", data, hashvals_off + 6 * i)
+        names.append(data[noff:data.index(b"\0", noff)].decode("latin-1"))
+    cues = []
+    for i in range(n_simple):
+        flags = data[simple_off + 5 * i]
+        so, = struct.unpack_from(e + "I", data, simple_off + 5 * i + 1)
+        if so not in by_off:
+            raise XactError(f"simple cue {i}: no sound at 0x{so:x}")
+        cues.append(FullCue(i, names[i], flags, by_off[so], None))
+    o = complex_off
+    var_tables = {}
+    for j in range(n_complex):
+        flags = data[o]
+        code, trans = struct.unpack_from(e + "II", data, o + 1)
+        limit = data[o + 9]
+        fin, fout = struct.unpack_from(e + "HH", data, o + 10)
+        iflags = data[o + 14]
+        c = FullCue(n_simple + j, names[n_simple + j], flags, None, None, limit, fin, fout, iflags >> 3, iflags & 7)
+        if flags & 4:
+            if code not in by_off:
+                raise XactError(f"complex cue {j}: no sound at 0x{code:x}")
+            c.sound = by_off[code]
+        else:
+            var_tables.setdefault(code, []).append(c)
+        cues.append(c)
+        o += 15
+    # variation tables: contiguous from var_off
+    o = var_off
+    for code in sorted(var_tables):
+        if o != code:
+            raise XactError(f"variation table at 0x{code:x}, expected 0x{o:x}")
+        w, = struct.unpack_from(e + "I", data, o)
+        count, vflags = word(w)
+        variable, = struct.unpack_from(e + "h", data, o + 6)
+        ttype = (vflags >> 3) & 7
+        o += 8
+        entries = []
+        for _ in range(count):
+            if ttype == 0:
+                track, = struct.unpack_from(e + "H", data, o)
+                entries.append(VariationEntry(None, WaveRef(data[o + 2], track), data[o + 3] / 255.0, data[o + 4] / 255.0))
+                o += 5
+            elif ttype == 1:
+                so, = struct.unpack_from(e + "I", data, o)
+                entries.append(VariationEntry(by_off[so], None, data[o + 4] / 255.0, data[o + 5] / 255.0))
+                o += 6
+            elif ttype == 3:
+                so, = struct.unpack_from(e + "I", data, o)
+                vmin, vmax = struct.unpack_from(e + "ff", data, o + 4)
+                entries.append(VariationEntry(by_off[so], None, vmin, vmax))
+                o += 16
+            elif ttype == 4:
+                track, = struct.unpack_from(e + "H", data, o)
+                entries.append(VariationEntry(None, WaveRef(data[o + 2], track), 0.0, 1.0))
+                o += 3
+            else:
+                raise XactError(f"variation table type {ttype} at 0x{code:x}")
+        vt = VariationTable(code, ttype, vflags & 7, variable, entries)
+        for c in var_tables[code]:
+            c.variation = vt
+    layout = {"sounds": (sounds_off, sounds_end), "simple_cues": simple_off, "complex_cues": complex_off,
+              "variations": (var_off, o if var_tables else var_off), "transitions": trans_off,
+              "cue_hash": hash_off, "cue_names": names_off, "n_simple": n_simple, "n_complex": n_complex}
+    return FullSoundBank(e == ">", name, wbs, sounds, cues, layout)
+
+
+def check_soundbank_layout(sb: FullSoundBank) -> list:
+    """Problems with the section layout FACT asserts: sounds end where the simple cues start,
+    the simple cues (5 bytes) end at the complex cues (15 bytes), and those end at the
+    variation tables (or the cue hash table when there are none)."""
+    L = sb.layout
+    out = []
+    after_sounds = L["simple_cues"] if L["n_simple"] else L["complex_cues"]
+    if L["sounds"][1] != after_sounds:
+        out.append(f"sounds end at 0x{L['sounds'][1]:x}, next section at 0x{after_sounds:x}")
+    if L["n_simple"] and L["n_complex"] and L["simple_cues"] + 5 * L["n_simple"] != L["complex_cues"]:
+        out.append("simple cues do not end at the complex cues")
+    end_cues = (L["complex_cues"] + 15 * L["n_complex"]) if L["n_complex"] else L["simple_cues"] + 5 * L["n_simple"]
+    nxt = L["variations"][0] if L["variations"][1] != L["variations"][0] else L["cue_hash"]
+    if end_cues != nxt:
+        out.append(f"cues end at 0x{end_cues:x}, next section at 0x{nxt:x}")
+    if L["variations"][1] != L["variations"][0] and L["variations"][1] != L["cue_hash"]:
+        out.append(f"variation tables end at 0x{L['variations'][1]:x}, cue hash at 0x{L['cue_hash']:x}")
+    return out

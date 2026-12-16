@@ -12,7 +12,16 @@
  *   shots=60,600,1200    frames whose presented image is saved as <title>/shots/shot_NNNNN.bmp
  *   exit=1800            leave the game loop after that frame
  *   input=600-605:START;900-910:A+LEFT   buttons held on pad 0 during frame ranges
+ *                        (from-to/P/L:X = pressed L frames out of every P, e.g. mashing X;
+ *                        LL/LR/LU/LD = left stick, LT/RT = triggers)
  *   log_every=300        print frame number and frame rate every N frames
+ *   vram_limit=96        cap the RSX local memory for textures (MB): textures beyond it go to
+ *                        mapped main memory (cmgfx_set_local_limit), to test that fallback
+ *   lockstep=1           exactly one Update per frame, no catch-up: frame numbers in the script
+ *                        are game steps, so a run replays the same on any machine or build
+ *   novsync=1            do not wait for vblank (with lockstep: faster than real time)
+ *   seed=1234            seed of new System.Random() instead of the clock
+ *   trace_files=1        log every file the game opens (maps, saves, data): "io: open ..."
  */
 #ifndef XNA_NATIVE_H
 #define XNA_NATIVE_H
@@ -27,6 +36,7 @@ int64_t xna_ticks(void);
 void xna_sleep_us(int32_t us);
 uint8_t xna_quit_requested(void);
 void xna_frame_end(int32_t frame);
+uint8_t xna_automation_lockstep(void);
 void xna_log(cil_string* message);
 cil_string* xna_title_path(void);
 cil_string* xna_save_path(void);

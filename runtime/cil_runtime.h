@@ -138,6 +138,9 @@ int64_t cil_gc_total_memory(void);
 void cil_gc_set_roots(void** const* refs, size_t nrefs, const cil_vtroot* vts, size_t nvts);
 void cil_gc_add_root(void** slot);
 void cil_gc_set_stack_base(void* base);
+/* Bytes of the mutator's stack in use at the call (stack base recorded at startup minus the
+   caller's frame), 0 before cil_rt_init. A diagnostic for stack depth. */
+size_t cil_gc_stack_depth(void);
 void cil_gc_print_stats(void);
 
 /* ---- type checks, arrays ---- */
@@ -336,6 +339,8 @@ uint8_t cil_file_exists(cil_string* path);
 void cil_io_set_root(const char* root);
 const char* cil_io_root(void);
 char* cil_io_resolve(cil_string* path);
+/* 1: log every file the program opens ("io: open <path>") through cil_platform_write. */
+void cil_io_set_trace(int on);
 
 /* ---- reflection support: name of a type descriptor (System.Type.GetTypeFromHandle) ---- */
 cil_string* cil_type_name_of(intptr_t td);

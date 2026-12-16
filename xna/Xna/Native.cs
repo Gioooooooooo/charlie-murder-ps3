@@ -14,6 +14,7 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_sleep_us")] internal static extern void SleepMicroseconds(int us);
         [RuntimeImport("xna_quit_requested")] internal static extern bool QuitRequested();
         [RuntimeImport("xna_frame_end")] internal static extern void FrameEnd(int frame);
+        [RuntimeImport("xna_automation_lockstep")] internal static extern bool AutomationLockstep();
         [RuntimeImport("xna_log")] internal static extern void Log(string message);
         [RuntimeImport("xna_title_path")] internal static extern string TitlePath();
         [RuntimeImport("xna_save_path")] internal static extern string SavePath();

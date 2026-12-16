@@ -36,9 +36,12 @@ for f in "$HERE"/charlie/source/*.c; do sync_file "$f" "$WORK/source/$(basename 
 mkdir -p "$WORK/runtime/platform"
 for f in "$REPO"/runtime/*.c "$REPO"/runtime/*.h; do sync_file "$f" "$WORK/runtime/$(basename "$f")"; done
 for f in "$REPO"/runtime/platform/*; do sync_file "$f" "$WORK/runtime/platform/$(basename "$f")"; done
-for f in "$REPO"/xna/native/xna_native.c "$REPO"/xna/native/xna_native.h; do sync_file "$f" "$WORK/xna/$(basename "$f")"; done
+for f in "$REPO"/xna/native/xna_native.c "$REPO"/xna/native/xna_native.h \
+         "$REPO"/xna/native/xbox_pad.c "$REPO"/xna/native/xbox_pad.h; do sync_file "$f" "$WORK/xna/$(basename "$f")"; done
 for f in "$REPO"/xna/native/rsx/*.c "$REPO"/xna/native/rsx/*.h; do sync_file "$f" "$WORK/cmgfx/$(basename "$f")"; done
 for f in "$REPO"/xna/native/rsx/shaders/*; do sync_file "$f" "$WORK/cmgfx/shaders/$(basename "$f")"; done
+mkdir -p "$WORK/audio"   # audio runtime (docs/AUDIO.md)
+for f in "$REPO"/xna/native/audio/*.c "$REPO"/xna/native/audio/*.h; do sync_file "$f" "$WORK/audio/$(basename "$f")"; done
 
 cd "$WORK"
 echo "build_game.sh: $(ls generated/game*.c | wc -l) generated C files, $(cat generated/game*.c | wc -c) bytes, GAME_OPT=$GAME_OPT, $(nproc) jobs"
@@ -55,4 +58,8 @@ mkdir -p "$OUT"
 cp -f build/charlie.elf "$OUT/charlie.elf"
 cp -f charlie.elf "$OUT/charlie.debug.elf"
 for f in charlie.self charlie.fake.self PARAM.SFO EBOOT.BIN build/charlie.elf.map; do [ -f "$f" ] && cp -f "$f" "$OUT/"; done
+# XMB icons (made from the game's own art, so never in the repository: tools/make_ps3_icons.py,
+# or the PKG builder, which passes its folder in CM_ICONS)
+ICONS="${CM_ICONS:-$REPO/ps3/icons}"
+for f in ICON0.PNG PIC0.PNG PIC1.PNG; do [ -f "$ICONS/$f" ] && cp -f "$ICONS/$f" "$OUT/$f"; done
 ls -la "$OUT"

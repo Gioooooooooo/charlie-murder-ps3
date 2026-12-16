@@ -105,6 +105,10 @@ namespace Microsoft.Xna.Framework.Content
         {
             int w, h, err;
             IntPtr handle = NativeContent.LoadTextureFile(path + ".rsxt", out w, out h, out err);
+            // XNA throws OutOfMemoryException when there is no memory for a texture; the game
+            // catches it in XTexture.GetTexture and unloads a texture sheet to make room
+            if (handle == IntPtr.Zero && err == -2)
+                throw new OutOfMemoryException("No video or mapped main memory for \"" + path + "\".");
             if (handle == IntPtr.Zero)
                 throw new ContentLoadException("Error loading \"" + path + "\": " + (err == -100 ? "file not found." : "texture creation failed (" + err.ToString() + ")."));
             return new Texture2D(handle, w, h);

@@ -53,6 +53,7 @@ namespace Cil2C.Runtime
         [RuntimeImport("cil_gc_collect")] internal static extern void GCCollect();
         [RuntimeImport("cil_gc_total_memory")] internal static extern long GCTotalMemory();
         [RuntimeImport("cil_platform_ticks")] internal static extern long Ticks();
+        [RuntimeImport("cil_platform_random_seed")] internal static extern int RandomSeed();
     }
 }
 
@@ -364,7 +365,7 @@ namespace System
         private int inext, inextp;
         private int[] SeedArray = new int[56];
 
-        public Random() : this((int)(RT.Ticks() & 0x7FFFFFFF)) { }
+        public Random() : this(RT.RandomSeed()) { }   // the ticks, or the automation's fixed seed
         public Random(int Seed)
         {
             int ii, mj, mk;
