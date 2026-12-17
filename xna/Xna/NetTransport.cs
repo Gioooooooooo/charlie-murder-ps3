@@ -157,6 +157,7 @@ namespace Microsoft.Xna.Framework.Net
 
         internal uint Ip;
         internal int Port;
+        internal readonly uint JoinedFrom;      // the address that got the Accept
         internal readonly byte Machine;
         internal readonly ulong Token;     // from the Join packet
         internal readonly byte[] GoneProof;      // what the other side shows if it has lost this connection
@@ -167,6 +168,7 @@ namespace Microsoft.Xna.Framework.Net
         internal bool Heard;          // it has sent something since it joined
         internal bool Stuck;          // it goes on sending but does not acknowledge: drop it before the memory is full
         internal long LastReceived = Native.Ticks();
+        internal readonly long Created = Native.Ticks();
 
         private readonly uint session;
         internal readonly NetKeys keys;
@@ -183,7 +185,7 @@ namespace Microsoft.Xna.Framework.Net
 
         internal NetConnection(uint ip, int port, byte machine, uint session, ulong token, NetKeys keys, byte[] goneProof)
         {
-            Ip = ip;
+            Ip = JoinedFrom = ip;
             Port = port;
             Machine = machine;
             this.session = session;

@@ -10,7 +10,7 @@ tests run the same corlib and runtime as the game. The cryptography is the game'
 checks the library against published vectors. Every test is one process: a crash or a hang fails
 only that test. --asan builds the program and the runtime with AddressSanitizer, so that memory that is
 read or written out of bounds also fails the test. --source tests another copy of xna/Xna (for example an older revision).
-No game code or data is used. Needs the .NET 9 SDK, Python 3.8+ and Visual Studio 2022 (C++).
+No game code or data is used: RulesTests.cs writes its messages itself. Needs the .NET 9 SDK, Python 3.8+ and Visual Studio 2022 (C++).
 """
 import argparse
 import pathlib
@@ -41,8 +41,10 @@ def build(work, source, asan):
     out = work / "netplay"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
+    for d in ("clothes", "map/data"):
+        (out / "game" / d).mkdir(parents=True)      # RulesTests.cs writes a game's files there
     dll = out / "netplay.dll"
-    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetworkSession.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs"]
+    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetworkSession.cs", "NetRules.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs", HERE / "RulesTests.cs"]
     must(cil2c_tests.run(["dotnet", str(csc), "-nologo", "-nostdlib", "-noconfig", "-target:exe", "-langversion:12", "-optimize+", "-warn:0",
                           "-runtimemetadataversion:v4.0.30319", f"-r:{corlib}", f"-out:{dll}"] + [str(s) for s in src]), "csc")
     must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), "--include", "xna_crypto.h", str(dll), str(corlib)]), "cil2c")
