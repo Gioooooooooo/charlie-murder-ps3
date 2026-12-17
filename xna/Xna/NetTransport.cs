@@ -81,7 +81,11 @@ namespace Microsoft.Xna.Framework.Net
 
         private static bool Lost() { return Loss > 0f && NextRandom() % 1000 < (uint)(Loss * 1000f); }
 
-        internal static void SendRaw(uint ip, int port, byte[] data) { if (!Lost()) Native.NetSend(ip, port, data, data.Length); }
+        internal static void SendRaw(uint ip, int port, byte[] data)
+        {
+            if (Lost()) return;
+            if (NetRelay.IsMember(ip)) NetRelay.Send(ip, data); else Native.NetSend(ip, port, data, data.Length);
+        }
         internal static void Broadcast(PacketWriter w)
         {
             byte[] data = w.ToArray();
@@ -99,7 +103,7 @@ namespace Microsoft.Xna.Framework.Net
         }
 
         /// <summary>Call before a loop of Receive: a flood of packets must not hold the game.</summary>
-        internal static void BeginPoll() { left = MaxPerPoll; replies = MaxReplies; NetJoining.WipeOld(Native.Ticks()); }
+        internal static void BeginPoll() { left = MaxPerPoll; replies = MaxReplies; NetJoining.WipeOld(Native.Ticks()); NetRelay.Update(); }
 
         /// <summary>The next packet of this protocol, or null.</summary>
         internal static NetPacket Receive()
@@ -111,7 +115,7 @@ namespace Microsoft.Xna.Framework.Net
                 int port;
                 int n = Native.NetReceive(buffer, out ip, out port);
                 if (n <= 0) return null;
-                if (n < 9) continue;
+                if (!NetRelay.Receive(buffer, ref n, ref ip, ref port) || n < 9) continue;
                 reader.Load(buffer, n);
                 if (reader.ReadUInt32() != Magic) continue;
                 packet.Type = (NetPacketType)reader.ReadByte();

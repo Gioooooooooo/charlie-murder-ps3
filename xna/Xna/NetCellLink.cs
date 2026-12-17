@@ -285,7 +285,7 @@ namespace Microsoft.Xna.Framework.Net
         /// <summary>Sends the session's packets through a relay from now on; false if the value is malformed.</summary>
         private static bool UseRelay(string value, uint session)
         {
-            return false;      // the relay is not part of this version yet
+            return NetRelay.Use(value, session);
         }
 
         private void Invite()

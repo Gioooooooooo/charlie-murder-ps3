@@ -34,6 +34,7 @@ namespace Microsoft.Xna.Framework
             add("ticket_join_copied_or_taken_back", Replay);
             add("ticket_secrets_are_wiped", Wiped);
             add("ticket_with_a_relay", Relay);
+            add("ticket_through_a_relay", ThroughRelay);
             add("status_contents", StatusContents);
             add("status_beat", StatusBeat);
         }
@@ -665,11 +666,13 @@ namespace Microsoft.Xna.Framework
                 World.Run(300);
                 Check(c.Invited == 0, "accepted: " + Shown(bad[i]));
             }
-            int sent = World.PacketsSent;
+            World.Filter = delegate (Packet p) { Check(p.ToIp >> 28 != 15, "a packet to the address that stands for the host"); return true; };
             c.Ticket = Relayed(host) + RelayLine();
-            Wait(c, Node.Failed, 4000, "a relay that cannot be used is a failed join");
-            Check(c.Invited == 1 && World.PacketsSent == sent, "and nothing goes to the address that stands for the host");
-            Check(Logged("c: celllink: the relay to host cannot be used"), "with a line in the log");
+            Wait(c, Node.Failed, 10000, "a relay that does not answer is a failed join");
+            Check(c.Invited == 1, "after one invitation");
+            c.Ticket = Relayed(host) + "relay=999.0.113.7:4000," + Hex(16) + "," + Hex(32) + "\n";
+            World.Run(5000);
+            Check(c.State == Node.Failed && Logged("c: celllink: the relay to host cannot be used"), "nor one that is not an address");
 
             // the host gets a ticket of its own session
             Node guest = Machine("guest");
@@ -680,7 +683,7 @@ namespace Microsoft.Xna.Framework
             Tests.StartTraffic(both);
             host.Ticket = Relayed(host) + RelayLine();
             World.Run(300);
-            Check(Logged("host: celllink: the relay for this session cannot be used"), "the relay is used at once");
+            Check(Logged("host: net: relay: connecting"), "the relay is used at once");
             Native.Kept.Clear();
             host.Ticket = Ticket(host);
             World.Run(300);
@@ -712,6 +715,38 @@ namespace Microsoft.Xna.Framework
             host.Ticket = Relayed(host) + RelayLine();
             World.Run(6000);
             Tests.CheckTogether(new Node[] { far, host }, 2);
+        }
+
+        /// <summary>The whole way: two ticket files, a private game, and a relay between two houses.</summary>
+        private static void ThroughRelay()
+        {
+            Node host = Hosting(795, 3);
+            SimRelay relay = new SimRelay();
+            World.Filter = delegate (Packet p)
+            {
+                Check(p.FromIp == SimRelay.Ip || p.ToIp == SimRelay.Ip, "a packet that does not go through the relay");
+                return true;
+            };
+            Node guest = Machine("guest"), spy = Machine("spy");
+            host.Ticket = Relayed(host) + "relay=" + relay.Add() + "\n";
+            World.Run(3000);
+            guest.Ticket = Relayed(host) + "relay=" + relay.Add() + "\n";
+            Wait(guest, Node.Client, 9000, "joined through the relay");
+            World.Run(1500);
+            Node[] both = { host, guest };
+            Tests.CheckTogether(both, 2);
+            Tests.StartTraffic(both);
+            World.Run(5000);
+            Tests.CheckTraffic(both);
+            Check(Values(host.Status, "player").Contains("guest,240.0.0.2"), "the status has no real address: " + host.Status);
+
+            // an open game's public key is known to others, and the relay's operator can make himself a member
+            host.Session.PrivateGamerSlots = 0;
+            spy.JoinTicket(host.Session.hosting, relay.Add(), false);
+            Check(World.RunUntil(delegate { return relay.Bound == 3; }, 3000), "he is in the room");
+            World.Run(12000);
+            Check(spy.State == Node.Failed && host.Players == 2, "without the invite nobody joins through a relay: " + spy.State.ToString());
+            Tests.CheckTogether(both, 2);
         }
 
         // ---- the status file

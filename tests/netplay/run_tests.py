@@ -2,7 +2,7 @@
 """
 Netplay tests: the session layer (xna/Xna/Net*.cs, NetworkSession.cs) on a simulated LAN.
 
-    python tests/netplay/run_tests.py [-k substring] [-v] [--work DIR] [--source DIR] [--no-build] [--asan] [--mutations]
+    python tests/netplay/run_tests.py [-k substring] [-v] [--work DIR] [--source DIR] [--no-build] [--asan] [--mutations] [--relay PATH]
 
 The XNA layer's network sources, the simulated machines (Simulation.cs) and the tests (Tests.cs) are
 compiled with csc against the cil2c corlib, translated to C by cil2c and built with MSVC, so the
@@ -11,13 +11,18 @@ checks the library against published vectors, and test_celllink.c the thread tha
 only that test. --asan builds the program and the runtime with AddressSanitizer, so that memory that is
 read or written out of bounds also fails the test. --source tests another copy of xna/Xna (for example an older revision).
 --mutations breaks one security check after the other in a copy of the sources; a test must fail each time.
+With --relay PATH (the relay.py of CellLink, which is not in this repository) four machines also play
+through the real relay on 127.0.0.1, which is stopped and started again meanwhile.
 No game code or data is used: RulesTests.cs writes its messages itself. Needs the .NET 9 SDK, Python 3.8+ and Visual Studio 2022 (C++).
 """
 import argparse
+import importlib.util
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -45,11 +50,11 @@ def build(work, source, asan):
     for d in ("clothes", "map/data"):
         (out / "game" / d).mkdir(parents=True)      # RulesTests.cs writes a game's files there
     dll = out / "netplay.dll"
-    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetworkSession.cs", "NetRules.cs", "NetCellLink.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs", HERE / "RulesTests.cs", HERE / "JoinTests.cs"]
+    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetRelay.cs", "NetworkSession.cs", "NetRules.cs", "NetCellLink.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs", HERE / "RulesTests.cs", HERE / "JoinTests.cs", HERE / "RelayTests.cs"]
     must(cil2c_tests.run(["dotnet", str(csc), "-nologo", "-nostdlib", "-noconfig", "-target:exe", "-langversion:12", "-optimize+", "-warn:0",
                           "-runtimemetadataversion:v4.0.30319", f"-r:{corlib}", f"-out:{dll}"] + [str(s) for s in src]), "csc")
-    must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), "--include", "xna_crypto.h", str(dll), str(corlib)]), "cil2c")
-    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{REPO / 'runtime'}", f"/I{NATIVE}", f"/I{NATIVE / 'monocypher'}", str(out / "netplay.c"),
+    must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), "--include", "xna_crypto.h", "--include", "live_udp.h", str(dll), str(corlib)]), "cil2c")
+    must(cil2c_tests.run([cl, "/nologo", "/O2", "/W3", "/std:c11"] + flags + [f"/I{REPO / 'runtime'}", f"/I{HERE}", f"/I{NATIVE}", f"/I{NATIVE / 'monocypher'}", str(out / "netplay.c"), str(HERE / "live_udp.c"),
                           str(NATIVE / "xna_crypto.c"), str(NATIVE / "monocypher" / "monocypher.c")] + objs +
                          [f"/Fe{out / 'netplay.exe'}", f"/Fo{out}\\", "/link", "/STACK:8388608"], env=env, cwd=out), "cl")
 
@@ -74,6 +79,7 @@ MUTATIONS = [
     ("NetCrypto.cs", "base.Wipe(); NativeCrypto.Wipe(Invite);", "base.Wipe();", "ticket_secrets"),
     ("NetCellLink.cs", "if (taken[i] == t.Id)", "if (false)", "ticket_repeated"),
     ("NetCellLink.cs", "return any != 0;", "return true;", "ticket_malformed"),
+    ("NetworkSession.cs", " || (NetRelay.IsMember(p.Ip) && !hosting.Invited)", "", "ticket_through_a_relay"),
 ]
 
 
@@ -119,6 +125,35 @@ def run(work, name_part, timeout, env, verbose):
     return 1 if failed else 0 if names else 2
 
 
+def play_through_relay(exe, relay_py, env):
+    """The game's code and the real relay: (passed, output)."""
+    spec = importlib.util.spec_from_file_location("relay", relay_py)
+    relay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relay)
+    with tempfile.TemporaryDirectory() as data:
+        server = relay.Server(port=0, admin_port=0, data_dir=data).start()
+        try:
+            admin = relay.Admin(server.admin_port, pathlib.Path(data) / "relay_admin.key")
+            host = admin.create()
+            values = [host["relay"]] + [admin.add(host["room"])["relay"] for _ in range(3)]
+            p = subprocess.Popen([exe, "live"] + values, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            before = []
+            while p.poll() is None and not (before and all(m["passed"] > 300 for m in before)):      # some seconds of play
+                time.sleep(0.2)
+                before = admin.status()["rooms"][0]["members"]
+            port, admin_port = server.port, server.admin_port
+            server.stop()
+            time.sleep(1)
+            server = relay.Server(port=port, admin_port=admin_port, data_dir=data).start()
+            out = p.communicate(timeout=150)[0].replace("\r", "")
+            after = admin.status()["rooms"][0]["members"]
+            out += (f"  the relay passed {sum(m['passed'] for m in before)} packets before and {sum(m['passed'] for m in after)}"
+                    f" after its restart, and refused {sum(m['refused'] for m in before + after)}")
+            return p.returncode == 0 and all(m["connected"] and m["passed"] for m in before + after), out
+        finally:
+            server.stop()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", dest="filter", default="", help="only tests whose name contains this")
@@ -129,6 +164,7 @@ def main():
     ap.add_argument("--asan", action="store_true", help="with AddressSanitizer (use another --work)")
     ap.add_argument("--mutations", action="store_true", help="check that the tests notice a broken security check")
     ap.add_argument("--timeout", type=int, default=120, help="seconds for one test")
+    ap.add_argument("--relay", help="path of CellLink's relay.py: also play through the real one")
     a = ap.parse_args()
     work = pathlib.Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -137,7 +173,13 @@ def main():
     if not a.no_build:
         build(work, pathlib.Path(a.source).resolve(), a.asan)
     env = cil2c_tests.msvc_env()[0] if a.asan else None      # the sanitizer's DLL is in the compiler's folder
-    return run(work, a.filter, a.timeout, env, a.v)
+    failed = run(work, a.filter, a.timeout, env, a.v)
+    if a.relay and a.filter in "relay_live":
+        exe = str(work / "netplay" / "netplay.exe")
+        ok, text = play_through_relay(exe, pathlib.Path(a.relay).resolve(), env)
+        print(f"{'PASS' if ok else 'FAIL'}  relay_live\n{text}", flush=True)
+        failed = failed or not ok
+    return int(bool(failed))
 
 
 if __name__ == "__main__":

@@ -161,12 +161,13 @@ namespace Microsoft.Xna.Framework.Net
             // the host may only be busy, and would let this machine in later
             for (int n = 0; n < 3; n++) NetTransport.SendRaw(target.Ip, target.Port, joining.Cancel());
             joining.Wipe();
+            NetRelay.Stop(target.SessionId);
             return true;
         }
 
         protected override bool Step()
         {
-            if (joining == null) return true;
+            if (joining == null) { if (target != null) NetRelay.Stop(target.SessionId); return true; }
             long now = Native.Ticks();
             NetPacket p;
             NetTransport.BeginPoll();
@@ -210,6 +211,7 @@ namespace Microsoft.Xna.Framework.Net
         private const int MaxUnheardPerAddress = 2;
         private const int MaxTag = 20, MaxPlayersPerMachine = 4, MostGamers = 31;      // 31 as in XNA
         private const int MaxJoinsPerSecond = 8;      // a Join is repeated, so one that is ignored only comes later
+        private const int MaxJoinsPerAddress = 2;     // in a second: one player must not keep out all others
         private const int MaxJoinsPerUpdate = 2;      // a key exchange takes milliseconds on the PS3
         private const int MaxFailures = 10;
         private const long Aftermath = 5 * NetTransport.Second;
@@ -267,7 +269,8 @@ namespace Microsoft.Xna.Framework.Net
         private readonly List<Farewell> closed = new List<Farewell>();      // a sealed Leave for each of the last ones
         private const long WaitForGone = 2 * NetTransport.Second;
         private int cancelledCount, badPackets, joinsNow;
-        internal int joins;                 // key exchanges in this second
+        internal int joins;                 // key exchanges in this second, and for whom
+        private readonly uint[] joinsFrom = new uint[MaxJoinsPerSecond];
         private readonly NetRules rules;
         private readonly NetBans bans = new NetBans();
         private long joinSecond;
@@ -308,6 +311,7 @@ namespace Microsoft.Xna.Framework.Net
             if (gameThread == null) gameThread = Thread.CurrentThread;
             AllowJoinInProgress = true;
             rules = new NetRules(host);
+            NetRelay.StopOthers(id);
         }
 
         /// <summary>The program is ending: tell the other machines instead of letting them time out.</summary>
@@ -517,6 +521,7 @@ namespace Microsoft.Xna.Framework.Net
             disposed = true;
             for (int i = 0; i < connections.Count; i++) connections[i].SendLeave();
             CloseAll();
+            NetRelay.Stop(id);
             if (hosting != null) hosting.Wipe();
             state = NetworkSessionState.Ended;
             NetTransport.Loss = 0f;
@@ -690,6 +695,9 @@ namespace Microsoft.Xna.Framework.Net
 
         private void AnswerFind(NetPacket p)
         {
+            // Friends behind a relay have a ticket. The answer holds what one needs to join, and neither the relay
+            // nor a member without a ticket may learn that.
+            if (NetRelay.IsMember(p.Ip)) return;
             byte round = p.Reader.ReadByte();
             NetworkSessionProperties search = NetworkSessionProperties.Read(p.Reader);
             if (!properties.Matches(search) || !NetCrypto.CheckRoomTag(p, hosting.Room)) return;
@@ -728,7 +736,8 @@ namespace Microsoft.Xna.Framework.Net
             if (p.Length != NetHandshake.JoinSize) return;
             ulong token = p.Reader.ReadUInt64();
             // who knows neither the room key nor the invite secret gets the same answer as when the session is full
-            if (!hosting.IsProven(p)) { NetTransport.Reply(p, NetPacketType.Refuse, token, hosting.Refusal(p)); return; }
+            // behind a relay only an invitation counts: an open game's public key is no secret
+            if (!hosting.IsProven(p) || (NetRelay.IsMember(p.Ip) && !hosting.Invited)) { NetTransport.Reply(p, NetPacketType.Refuse, token, hosting.Refusal(p)); return; }
             NetConnection same = ConnectionWith(token);
             if (same != null)
             {
@@ -763,7 +772,10 @@ namespace Microsoft.Xna.Framework.Net
             if (unheard >= MaxUnheardPerAddress) return;      // its Join is repeated
             if (now - joinSecond > NetTransport.Second) { joinSecond = now; joins = 0; }
             if (joins >= MaxJoinsPerSecond || joinsNow >= MaxJoinsPerUpdate) return;      // it will be repeated
-            joins++;
+            int already = 0;
+            for (int i = 0; i < joins; i++) if (joinsFrom[i] == p.Ip) already++;
+            if (already >= MaxJoinsPerAddress) return;
+            joinsFrom[joins++] = p.Ip;
             joinsNow++;
             byte[] join = hosting.Open(p);
             if (join == null) return;
