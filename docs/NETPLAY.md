@@ -9,6 +9,7 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 | --- | --- |
 | `xna/Xna/NetworkSession.cs` | Creating, finding and joining sessions; the player list; events |
 | `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
+| `xna/Xna/NetRelay.cs` | Play between different houses: the way through a relay |
 | `xna/Xna/NetCrypto.cs` | Encryption: key exchange, keys of a connection, room key |
 | `xna/Xna/NetRules.cs` | Which game messages a player may send; scores and bans |
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
@@ -102,7 +103,7 @@ What it does not:
 * Somebody who can block packets can always prevent or end a game. Joining can be disturbed: in an open game by a
   forged Refuse while the host is silent for more than 0.6 seconds or by a Join with a copied token, and in a room by repeating a Join that the host
   never got, which holds a place for 8 seconds. A flood uses up the
-  8 Joins that a host looks at in a second, and in an open game strangers can take free places for 8 seconds.
+  8 Joins that a host looks at in a second (2 from one address), and in an open game strangers can take free places for 8 seconds.
 * A copied search of a room can be repeated by a stranger to see that the room still exists.
 
 A restarted program has lost its keys but must tell the other side that the old connection is gone. It says so with
@@ -118,6 +119,31 @@ a valid proof, searches and malformed packets cost none. A packet of 300 bytes t
 
 Monocypher is from github.com/LoupVaillant/Monocypher, tag 4.0.2, commit
 `0d85f98c9d9b0227e42cf795cb527dff372b40a4`; `xna_crypto.c` has the SHA-256 of its files.
+
+## Through a relay
+
+Players in different houses reach each other without opening a router port: each machine sends only to a
+relay, which passes packets between the host and the other members of one room. The relay is part of
+CellLink and not in this repository. `NetRelay.Use(value, session)` enters a room, with the value
+`<IPv4>:<port>,<room, 32 hex digits>,<member key, 64 hex digits>` from a join ticket; the end of that session, or of the
+attempt to join it, leaves it.
+
+* Member N of the room has the address `240.0.0.N` here (the host is member 1). Sessions and encryption see an ordinary
+  machine, and nobody learns another player's address. A packet that comes from such an address on the
+  real network is dropped.
+* A host does not answer searches that come through a relay: the answer holds the public key that a Join needs, and only a
+  ticket may give that to somebody outside.
+* A host can enter a room at any time. Players in his own network stay connected directly.
+* The relay answers a Hello with a fresh challenge, and a member who answers that from the same address
+  with its key is bound to the address. After that every packet carries a number and a keyed BLAKE2b, with keys that
+  are new for each binding. Packet formats: the top of `NetRelay.cs`.
+* A machine that hears nothing for a second asks for a sign of life, and after 3 seconds it binds again. So a new address or
+  a restarted relay costs 3 to 4 seconds. While a level loads nothing can be heard, and that time does not count.
+* 30 bytes a packet more: the largest has 1184 bytes, 1212 with IP and UDP.
+* Four players who send each other 20 messages of 200 bytes a second make 360 packets and 113 KB a second
+  to the relay, and as much back (simulation; IP and UDP included).
+* The relay sees addresses, sizes, times and the readable column of the table above, but cannot read or change the game.
+  It can delay or drop packets.
 
 ## What players may send
 
@@ -156,7 +182,7 @@ there are accounts (`NetIdentity` is the place for an account id).
 
 ## Not done
 
-* Invitations, and play over the internet. Private games (Custom Match) never answer a search, so
+* Invitations. Nothing calls `NetRelay.Use` yet. Private games (Custom Match) never answer a search, so
   without invitations nobody can join one yet.
 * Adding a second local player to an online session is implemented but untested: the XNA layer signs
   in one profile.
@@ -169,6 +195,9 @@ quitting, crashing, rejoining, simultaneous searches, hostile packets and attack
 real Monocypher, which it also checks against published test vectors. It needs no game files.
 `RulesTests.cs` tests the rules with messages it writes itself: each kind from honest and dishonest
 players, shortened and random packets, rates, and sessions with a cheating client or host.
+`RelayTests.cs` plays through a simulated relay: loss, delay and reordering, a relay that restarts or goes away, players whose
+address changes, forged packets, and a host with players on both sides. With `--relay <path of relay.py>` four machines also
+play through the real one on 127.0.0.1.
 With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
 `python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 

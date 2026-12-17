@@ -83,6 +83,8 @@ namespace Microsoft.Xna.Framework
             Add("crypto_wrong_room_key", WrongRoomKey);
             Add("crypto_no_random_numbers", NoRandomNumbers);
             RulesTests.AddTo(Add);
+            RelayTests.AddTo(Add);
+            if (args.Length > 2 && args[0] == "live") { RelayTests.Live(args); return failures == 0 ? 0 : 1; }
             if (args.Length == 0) { for (int i = 0; i < names.Count; i++) Console.WriteLine(names[i]); return 0; }
             Native.Verbose = args.Length > 1;
             for (int i = 0; i < names.Count; i++) if (names[i] == args[0]) { actions[i](); return failures == 0 ? 0 : 1; }
@@ -132,8 +134,8 @@ namespace Microsoft.Xna.Framework
                 Check(n[i].Players == players, n[i].Name + " sees " + T(n[i].Players) + " players, not " + T(players));
             }
         }
-        private static void StartTraffic(Node[] n) { for (int i = 0; i < n.Length; i++) n[i].Traffic = true; }
-        private static bool CaughtUp(Node[] n)
+        internal static void StartTraffic(Node[] n) { for (int i = 0; i < n.Length; i++) n[i].Traffic = true; }
+        internal static bool CaughtUp(Node[] n)
         {
             for (int a = 0; a < n.Length; a++)
                 for (int b = 0; b < n.Length; b++)
