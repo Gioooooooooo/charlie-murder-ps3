@@ -31,6 +31,11 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_net_receive")] internal static extern int NetReceive(byte[] buffer, out uint ip, out int port);
         [RuntimeImport("xna_net_player_name")] internal static extern string NetPlayerName();
 
+        // ---- the files shared with CellLink (xna_celllink.c): a thread of its own reads and writes them
+        [RuntimeImport("xna_celllink_status")] internal static extern void CellLinkStatus(byte[] text, int length);
+        [RuntimeImport("xna_celllink_close")] internal static extern void CellLinkClose(byte[] text, int length);      // the last status: waits until it is written
+        [RuntimeImport("xna_celllink_ticket")] internal static extern int CellLinkTicket(byte[] text);      // a ticket's size, 0 = none, or a problem < 0
+
         // ---- device
         [RuntimeImport("xna_gfx_init")] internal static extern int GfxInit(int width, int height, int vsync);
         [RuntimeImport("xna_gfx_clear")] internal static extern void Clear(uint options, uint color, float depth, int stencil);

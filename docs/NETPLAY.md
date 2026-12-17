@@ -10,9 +10,11 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 | `xna/Xna/NetworkSession.cs` | Creating, finding and joining sessions; the player list; events |
 | `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
 | `xna/Xna/NetCrypto.cs` | Encryption: key exchange, keys of a connection, room key |
+| `xna/Xna/NetCellLink.cs` | Joining by a ticket, and the status file for CellLink |
 | `xna/Xna/NetRules.cs` | Which game messages a player may send; scores and bans |
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
 | `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3; the system's random numbers |
+| `xna/native/xna_celllink.c` | The thread that reads and writes CellLink's files |
 | `xna/native/xna_crypto.c`, `xna/native/monocypher/` | Monocypher 4.0.2, unmodified, and the calls into it |
 
 ## How it works
@@ -73,7 +75,7 @@ when the connection, the Join or the session ends.
 With a room key, the host answers only searches that prove it, and a Join must prove it before the host does a
 key exchange or reserves a place; otherwise the answer is a Refuse that looks like the one from a full session.
 (Refuse is proven with the room key, too. Who has it stops at once, who does not cannot tell why and gives up after
-6 seconds.) Nothing sets the room key yet: CellLink will. It must be random, not a password, because who records a Join could try out short ones.
+6 seconds.) Nothing sets the room key yet; one friend at a time joins with a ticket instead (see below). It must be random, not a password, because who records a Join could try out short ones.
 
 **Random numbers** come from the system only (`rand_s`, `sysGetRandomNumber`). If it has none, creating,
 searching and joining fail as without a network, with a line in the log.
@@ -119,6 +121,42 @@ a valid proof, searches and malformed packets cost none. A packet of 300 bytes t
 Monocypher is from github.com/LoupVaillant/Monocypher, tag 4.0.2, commit
 `0d85f98c9d9b0227e42cf795cb527dff372b40a4`; `xna_crypto.c` has the SHA-256 of its files.
 
+## Joining a friend with one press
+
+CellLink, a server on a PC at home, and the game share two small text
+files in the title folder. `docs/designs/game-files.md` in its repository describes them.
+
+* **`celllink_status.txt`**: the game writes whether the player is in the menu, a lobby or a level, who is in
+  the session, and on a host the port, the session's public key and an *invite secret*. It is written when
+  something changes, at most once a second, and every 10 seconds. On a normal exit it says `closed`.
+* **`celllink_join.txt`**: a ticket. The game looks for it at startup and every 2 seconds, deletes it, checks every
+  line, and tells the game that an invitation was accepted. The game's own invitation code does the rest: it
+  waits 2 seconds and then joins, but in a game, in character selection and on the world map it first asks whether
+  to leave. Each ticket counts once.
+
+If the session is over, full or already playing, or the other program is of another version, the player gets the
+game's normal message that the join failed, at most 7 seconds after it began to join.
+
+The **invite secret** is 32 random bytes, made new for each session and wiped with it. A Join may prove it instead of
+the room key, and then everything that the room key does for the connection is done with the secret. Who has it may
+also take a private slot. Who has not cannot, even if he knows the session id and its public key, and so a private
+game (Custom Match) is now open to invited friends and to nobody else. Searches do not change: an open game is
+still found by Quick Match, a private one never.
+
+With a ticket the client **knows who the host is**: it uses the public key from the ticket, not one that it
+hears on the network. Nobody without the secret half of that key can answer in the host's place. Without a
+ticket (Quick Match) the gap described above remains.
+
+The files have the protection of the disk they are on. Who can read the host's status file can join the game,
+and who can write a ticket can make the game join a session of his choice. Two copies of the game need two title
+folders, or they take each other's tickets.
+
+The disk is read and written by a thread of its own, so that a slow hard disk never holds up a frame. The game only
+copies at most 2 KB under a lock. (The PC build and the tests use the same thread; the timing on a PS3's hard disk has not been measured.)
+
+A ticket can name a relay for friends in other houses. The game reads it, but the relay is not part of this
+version yet, so such a join fails with the normal message.
+
 ## What players may send
 
 **At present it only watches** (`NetRules.WatchOnly`): everything below is checked and logged, but nothing is taken
@@ -156,8 +194,8 @@ there are accounts (`NetIdentity` is the place for an account id).
 
 ## Not done
 
-* Invitations, and play over the internet. Private games (Custom Match) never answer a search, so
-  without invitations nobody can join one yet.
+* Play over the internet.
+* Sending an invitation from inside the game ("Invite friends"): CellLink does that.
 * Adding a second local player to an online session is implemented but untested: the XNA layer signs
   in one profile.
 
@@ -169,6 +207,8 @@ quitting, crashing, rejoining, simultaneous searches, hostile packets and attack
 real Monocypher, which it also checks against published test vectors. It needs no game files.
 `RulesTests.cs` tests the rules with messages it writes itself: each kind from honest and dishonest
 players, shortened and random packets, rates, and sessions with a cheating client or host.
+`JoinTests.cs` writes tickets from a host's status file, as CellLink does, and `test_celllink.c` tests the
+thread on the real disk. `--mutations` breaks the security checks of joining one by one and expects a test to fail each time.
 With `--asan` the same tests run under AddressSanitizer (give it its own `--work` folder).
 `python tests/runtime/run_tests.py` does that for the C runtime with damaged strings, sizes and paths.
 

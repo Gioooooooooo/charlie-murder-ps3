@@ -9,6 +9,8 @@
 //
 // The room key goes into every derivation. It is all zero in an open LAN game; with a real one, only
 // who knows it can make a Join that the host looks at, or an Accept that the client believes.
+// A host also takes the invite secret of its session in place of the room key: 32 random bytes that only
+// CellLink's files carry (NetCellLink.cs). Both sides then use it for everything that the room key does.
 //
 // Every hash starts with a label of its own, so that a value made for one purpose fits no other.
 using System;
@@ -326,29 +328,47 @@ namespace Microsoft.Xna.Framework.Net
     /// <summary>The host's side, for as long as its session lasts.</summary>
     internal sealed class NetHosting : NetHandshake
     {
-        internal byte[] Room { get { return room; } }
+        // base.room is the key that the Join at hand has proven, one of these two
+        internal byte[] Room { get; private set; }
+        internal byte[] Invite;
+        /// <summary>Whether the Join at hand came from somebody invited, who may take a private slot.</summary>
+        internal bool Invited { get { return room != NetCrypto.NoKey; } }
 
         /// <summary>Null if the system gives no random numbers.</summary>
         internal static NetHosting Create(byte[] room)
         {
             NetHosting h = new NetHosting();
             byte[] id = NetCrypto.Random(4);
-            if (id == null || (h.secret = NetCrypto.Random(NetCrypto.KeySize)) == null) return null;
+            if (id == null || (h.secret = NetCrypto.Random(NetCrypto.KeySize)) == null || (h.Invite = NetCrypto.Random(NetCrypto.KeySize)) == null) return null;
             h.Session = NetTransport.ToId(id);
-            h.room = NetCrypto.Copy(room);
+            h.room = h.Room = NetCrypto.Copy(room);
             NativeCrypto.PublicKey(h.SessionKey, h.secret);
             return h;
         }
 
-        internal bool IsProven(NetPacket p) { return p.Length == JoinSize && NativeCrypto.Equal16(Proof(p.Data), 0, p.Data, JoinProofAt) != 0; }
+        /// <summary>Whether this Join proves the room key or the invite secret. What follows for this Join uses the same one.</summary>
+        internal bool IsProven(NetPacket p)
+        {
+            if (p.Length != JoinSize) return false;
+            room = Invite;
+            if (NativeCrypto.Equal16(Proof(p.Data), 0, p.Data, JoinProofAt) != 0) return true;
+            room = Room;
+            return NativeCrypto.Equal16(Proof(p.Data), 0, p.Data, JoinProofAt) != 0;
+        }
 
         internal byte[] Refusal(NetPacket p) { return RefusalProof(p.Data); }
-        /// <summary>Whether the sender of this Cancel made the Join with its token, and knows the room key.</summary>
+        /// <summary>Whether the sender of this Cancel made the Join with its token, and knows the room key or the invite secret.</summary>
         internal bool IsCancel(NetPacket p)
         {
-            return p.Length == KeyAt + 32 && NativeCrypto.Equal16(CancelProof(p.Data), 0, p.Data, KeyAt + 16) != 0 &&
+            if (p.Length != KeyAt + 32) return false;
+            room = Invite;
+            bool proven = NativeCrypto.Equal16(CancelProof(p.Data), 0, p.Data, KeyAt + 16) != 0;
+            room = Room;
+            return (proven || NativeCrypto.Equal16(CancelProof(p.Data), 0, p.Data, KeyAt + 16) != 0) &&
                 TokenOf(p.Data, KeyAt) == ReadToken(p.Data, TokenAt);
         }
+
+        internal override void Wipe() { room = Room; base.Wipe(); NativeCrypto.Wipe(Invite); }
 
         /// <summary>The expensive part, 1 of 3. Null, or the Join as it came; the packet's reader stands at the text.</summary>
         internal byte[] Open(NetPacket p)

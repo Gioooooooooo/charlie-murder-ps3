@@ -160,6 +160,7 @@ namespace Microsoft.Xna.Framework
             Microsoft.Xna.Framework.Net.NetworkSession.FrameWhileWaiting = FrameWhileWaiting;
             while (!Ending) Tick();
             Microsoft.Xna.Framework.Net.NetworkSession.LeaveCurrent();
+            Microsoft.Xna.Framework.Net.NetCellLink.Current.Close();
             EndRun();
             UnloadContent();
             Native.Log("xna: Game.Run: exit after " + frame.ToString() + " frames");
@@ -223,6 +224,7 @@ namespace Microsoft.Xna.Framework
         {
             total = total + elapsed;
             gameTime.Set(total, elapsed, slow);
+            Microsoft.Xna.Framework.Net.NetCellLink.Current.Update();
             UpdateOnce(gameTime);
         }
 

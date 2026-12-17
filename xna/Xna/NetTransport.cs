@@ -14,8 +14,8 @@
 // public keys. NetCrypto.cs has the keys, docs/NETPLAY.md the reasons.
 //   Join to Gone carry a token that the joining side makes up, the hash of a secret. Cancel shows that
 //   secret, so only the sender of a Join can take it back.
-//   The proofs of Join, Refuse and Cancel are made with the room key, so in an open game they prove
-//   nothing. An Accept therefore still counts for a moment after a Refuse.
+//   The proofs of Join, Refuse and Cancel are made with the room key, or by an invited player with the
+//   session's invite secret. In an open game those made with the room key prove nothing. An Accept therefore still counts for a moment after a Refuse.
 //   Gone is for Data of a session that its receiver does not know, after a restart or a lost Leave. The
 //   receiver of Gone learned the proof when the connection was made.
 // Data belongs to a NetConnection, which numbers, acknowledges and resends the reliable messages,
@@ -45,6 +45,7 @@ namespace Microsoft.Xna.Framework.Net
     {
         internal const long Millisecond = 10000, Second = 1000 * Millisecond;
         private const uint Magic = 0x334E4D43;      // "CMN3" as written
+        internal const string Protocol = "CMN3";    // the same, for CellLink's files
         private const int MaxPerPoll = 500;         // packets; more wait for the next frame
         private const int MaxReplies = 64;          // per poll, to packets that prove nothing
         private static readonly byte[] buffer = new byte[2048];
@@ -165,6 +166,7 @@ namespace Microsoft.Xna.Framework.Net
         private int atAddress, elsewhere;    // host: genuine packets from Ip and Port, and since then from other places
         private const int SettledAfter = 20;
         internal long Contested;      // host: since when somebody else at this address wants to join
+        internal bool Invited;        // host: its Join may use private slots
         internal bool Heard;          // it has sent something since it joined
         internal bool Stuck;          // it goes on sending but does not acknowledge: drop it before the memory is full
         internal long LastReceived = Native.Ticks();

@@ -83,6 +83,7 @@ namespace Microsoft.Xna.Framework
             Add("crypto_wrong_room_key", WrongRoomKey);
             Add("crypto_no_random_numbers", NoRandomNumbers);
             RulesTests.AddTo(Add);
+            JoinTests.AddTo(Add);
             if (args.Length == 0) { for (int i = 0; i < names.Count; i++) Console.WriteLine(names[i]); return 0; }
             Native.Verbose = args.Length > 1;
             for (int i = 0; i < names.Count; i++) if (names[i] == args[0]) { actions[i](); return failures == 0 ? 0 : 1; }
@@ -132,7 +133,7 @@ namespace Microsoft.Xna.Framework
                 Check(n[i].Players == players, n[i].Name + " sees " + T(n[i].Players) + " players, not " + T(players));
             }
         }
-        private static void StartTraffic(Node[] n) { for (int i = 0; i < n.Length; i++) n[i].Traffic = true; }
+        internal static void StartTraffic(Node[] n) { for (int i = 0; i < n.Length; i++) n[i].Traffic = true; }
         private static bool CaughtUp(Node[] n)
         {
             for (int a = 0; a < n.Length; a++)
@@ -141,7 +142,7 @@ namespace Microsoft.Xna.Framework
             return true;
         }
         /// <summary>Everyone stops talking; everything reliable must then arrive.</summary>
-        private static void CheckTraffic(Node[] n)
+        internal static void CheckTraffic(Node[] n)
         {
             for (int i = 0; i < n.Length; i++) n[i].Traffic = false;
             Check(World.RunUntil(delegate { return CaughtUp(n); }, 20000), "not every reliable message arrived");
@@ -154,7 +155,7 @@ namespace Microsoft.Xna.Framework
         {
             World.Filter = delegate (Packet p) { if (p.Data[4] == 7 && p.FromIp == from.Ip) lastData = p.Data; return true; };
         }
-        private static void Inject(Node from, Node to, byte[] data) { World.Send(from.Ip, from.Port, to.Ip, to.Port, data, data.Length); }
+        internal static void Inject(Node from, Node to, byte[] data) { World.Send(from.Ip, from.Port, to.Ip, to.Port, data, data.Length); }
         private static byte[] Header(int type, int extra)
         {
             byte[] d = new byte[9 + extra];
@@ -193,7 +194,7 @@ namespace Microsoft.Xna.Framework
             j.Write(text);
             return j;
         }
-        private static byte[] Altered(byte[] d, int at, int change)
+        internal static byte[] Altered(byte[] d, int at, int change)
         {
             byte[] a = new byte[d.Length];
             Array.Copy(d, a, d.Length);

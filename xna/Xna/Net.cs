@@ -153,7 +153,7 @@ namespace Microsoft.Xna.Framework.Net
         internal int Port;
         internal uint SessionId;
         internal QualityOfService Quality;
-        internal byte[] SessionKey, Room;
+        internal byte[] SessionKey, Room;          // Room: the room key, or the session's invite secret
         internal NetworkSessionProperties Properties;
         internal List<SignedInGamer> Joining;      // who searched; they are the ones who join
         internal AvailableNetworkSession() { }

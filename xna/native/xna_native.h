@@ -30,6 +30,7 @@
 #include "cil_runtime.h"
 #include "cmgfx.h"        /* some imports bind straight to cmgfx_* functions */
 #include "xna_crypto.h"
+#include "xna_celllink.h"
 
 /* platform / loop */
 void xna_platform_init(void);

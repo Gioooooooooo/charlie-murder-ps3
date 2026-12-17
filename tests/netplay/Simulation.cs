@@ -34,6 +34,22 @@ namespace Microsoft.Xna.Framework
             return 1;
         }
         internal static int NetInstallKey(byte[] key) { Array.Copy(Node.InstallKey, key, 32); return 1; }
+        // one folder for each machine; the thread that a real program has for this is tested by test_celllink.c
+        internal static void CellLinkStatus(byte[] text, int length)
+        {
+            Node.Status = "";
+            for (int i = 0; i < length; i++) Node.Status += (char)text[i];
+            Node.StatusWritten.Add(World.Now);
+        }
+        internal static void CellLinkClose(byte[] text, int length) { CellLinkStatus(text, length); }
+        internal static int CellLinkTicket(byte[] text)
+        {
+            if (Node.Ticket == null) return 0;
+            int n = Math.Min(Node.Ticket.Length, text.Length);
+            for (int i = 0; i < n; i++) text[i] = (byte)Node.Ticket[i];
+            Node.Ticket = null;
+            return n;
+        }
         internal static string NetPlayerName() { return "Player"; }
         internal static void NetSend(uint ip, int port, byte[] data, int length) { World.Send(Node.Ip, Node.Port, ip, port, data, length); }
         internal static void NetBroadcast(byte[] data, int length)
@@ -98,6 +114,8 @@ namespace Microsoft.Xna.Framework
             Filter = null;
             NoRandom = false;
             Native.Node = null;
+            NetworkSession.InviteAccepted -= Node.OnInvited;
+            NetworkSession.current = null;
             NetRules.Enabled = false;      // these machines do not speak the game's language; RulesTests.cs does
         }
 
@@ -172,7 +190,7 @@ namespace Microsoft.Xna.Framework
     /// <summary>One machine. Its steps and delays are those of a game with a Quick Match button.</summary>
     internal sealed class Node
     {
-        internal const int Idle = 0, Finding = 1, Probing = 2, Joining = 3, Hosting = 4, Client = 5, Ended = 6, Failed = 7;
+        internal const int Idle = 0, Finding = 1, Probing = 2, Joining = 3, Hosting = 4, Client = 5, Ended = 6, Failed = 7, JoiningInvited = 8;
         internal readonly string Name;
         internal uint Ip;
         internal int Port = 3174;
@@ -184,6 +202,12 @@ namespace Microsoft.Xna.Framework
         internal int FloodReads;
         internal readonly byte[] InstallKey = new byte[32];      // on its disk
         internal byte[] Room;                                    // the key of a private game
+        internal NetCellLink CellLink;                           // null: without the files
+        internal string Ticket, Status = "";                     // celllink_join.txt and celllink_status.txt
+        internal readonly List<long> StatusWritten = new List<long>();
+        internal int Invited;                                    // InviteAccepted events
+        internal bool Asked, SaysNo;                             // the game's question whether to leave this session
+        private long joinInvitedAt;
 
         internal NetworkSession Session;
         internal int State;
@@ -236,6 +260,34 @@ namespace Microsoft.Xna.Framework
             operation = NetworkSession.BeginFind(NetworkSessionType.PlayerMatch, Gamers(), Properties(), null, null);
             State = Finding;
             Native.Node = null;
+        }
+        /// <summary>The game has loaded and subscribes. All simulated machines share this one event.</summary>
+        internal static void Listen() { NetworkSession.InviteAccepted += OnInvited; }
+        internal static void OnInvited(object sender, InviteAcceptedEventArgs e)
+        {
+            Native.Node.Invited++;
+            Native.Node.joinInvitedAt = World.Now + 2000 * World.Ms;      // as the game does
+        }
+        private void AnswerInvitation()
+        {
+            joinInvitedAt = 0;
+            if (InSession)
+            {
+                Asked = true;
+                if (SaysNo) return;
+            }
+            Leave();
+            operation = NetworkSession.BeginJoinInvited(Gamers(), null, null);
+            State = JoiningInvited;
+        }
+        /// <summary>The program ends, as Game.Run does it.</summary>
+        internal void Quit()
+        {
+            Leave();
+            Native.Node = this;
+            CellLink.Close();
+            Native.Node = null;
+            Alive = false;
         }
         internal void Host()
         {
@@ -300,6 +352,13 @@ namespace Microsoft.Xna.Framework
         internal void RunFrame()
         {
             frame++;
+            if (CellLink != null)
+            {
+                NetCellLink.Current = CellLink;
+                NetworkSession.current = Session;
+                CellLink.Update();
+                if (joinInvitedAt != 0 && World.Now >= joinInvitedAt) AnswerInvitation();
+            }
             switch (State)
             {
                 case Finding:
@@ -317,6 +376,11 @@ namespace Microsoft.Xna.Framework
                 case Joining:
                     if (!operation.IsCompleted) break;
                     try { Enter(NetworkSession.EndJoin(operation), Client); }
+                    catch (NetworkException) { State = Failed; }
+                    break;
+                case JoiningInvited:
+                    if (!operation.IsCompleted) break;
+                    try { Enter(NetworkSession.EndJoinInvited(operation), Client); }
                     catch (NetworkException) { State = Failed; }
                     break;
             }
