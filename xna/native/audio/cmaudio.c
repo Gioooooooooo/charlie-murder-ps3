@@ -5,6 +5,10 @@
  * cmaudio_pc.c) calls cma_render() for every 256-frame block; the stream thread reads the
  * streamed wave banks into per-voice rings. One lock (cma_lock) protects all engine state;
  * the output and stream threads never allocate memory or log.
+ *
+ * Ogg Vorbis waves (streamed banks only): the stream thread decodes them with stb_vorbis (pushdata
+ * API, in memory reserved when the bank is loaded) into ring slots of 1024 frames of 16-bit PCM.
+ * The decoder runs on sequentially; a loop reopens it at the start of the file.
  */
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
@@ -16,6 +20,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <math.h>
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
 
 #define CMA_MAX_CUES 256
 #define CMA_MAX_VOICES 64
@@ -30,6 +36,10 @@
 
 #define CODEC_PCM16BE 1
 #define CODEC_IMA 2
+#define CODEC_VORBIS 4              /* Ogg Vorbis file, streamed banks only */
+#define VORBIS_FPB 1024             /* frames per decoded block */
+#define VORBIS_ARENA (384 * 1024)   /* stb_vorbis's memory per stream */
+#define VORBIS_IN (64 * 1024)       /* compressed input buffer per stream */
 
 /* ======================================================================== utilities */
 
@@ -283,6 +293,7 @@ static struct {
 static cma_cue g_cues[CMA_MAX_CUES];
 static cma_voice g_voices[CMA_MAX_VOICES];
 static cma_stream g_streams[CMA_MAX_STREAMS];
+static uint8_t* g_vmem[CMA_MAX_STREAMS];   /* Vorbis arena + input buffer per stream */
 static float g_catgain[32];
 static int g_catpaused[32];
 
@@ -444,6 +455,24 @@ intptr_t cmaudio_engine_create(cil_string* settings_path)
     return 1;
 }
 
+static int wave_valid(const cma_wave* w, int streamed)
+{
+    if (w->channels < 1 || w->channels > 2) return 0;
+    if (w->codec == CODEC_VORBIS)
+        return streamed && w->fpb == VORBIS_FPB && w->block_align == VORBIS_FPB * 2 * w->channels && w->size > 0;
+    return (w->codec == CODEC_IMA || w->codec == CODEC_PCM16BE) && w->fpb > 0 && w->fpb <= CMA_MAX_FPB &&
+           w->block_align > 0 && w->block_align <= CMA_SLOT_BYTES && (uint64_t)w->nblocks * w->block_align <= w->size;
+}
+
+/* For every stream at once: the threads that start and fill streams must not allocate. */
+static int vorbis_reserve(void)
+{
+    int i;
+    for (i = 0; i < CMA_MAX_STREAMS; i++)
+        if (!g_vmem[i] && !(g_vmem[i] = (uint8_t*)malloc(VORBIS_ARENA + VORBIS_IN))) return -1;
+    return 0;
+}
+
 intptr_t cmaudio_wavebank_create(intptr_t engine, cil_string* gpath, int32_t streaming)
 {
     char* path;
@@ -481,12 +510,15 @@ intptr_t cmaudio_wavebank_create(intptr_t engine, cil_string* gpath, int32_t str
         w->rate = be32(t + 4); w->frames = be32(t + 8); w->fpb = be32(t + 12);
         w->offset = be32(t + 16); w->size = be32(t + 20);
         w->nblocks = w->fpb ? (w->frames + w->fpb - 1) / w->fpb : 0;
-        if ((w->codec != CODEC_IMA && w->codec != CODEC_PCM16BE) || w->channels < 1 || w->channels > 2 ||
-            w->fpb == 0 || w->fpb > CMA_MAX_FPB || w->block_align == 0 || w->block_align > CMA_SLOT_BYTES ||
-            (uint64_t)w->nblocks * w->block_align > w->size || data_off + (uint64_t)w->offset + w->size > (uint64_t)fsize) {
+        if (!wave_valid(w, wb->streamed) || data_off + (uint64_t)w->offset + w->size > (uint64_t)fsize) {
             cma_log("audio: %s: wave %u unusable (codec %u, %u ch, %u frames)\n", path, i, w->codec, w->channels, w->frames);
             w->frames = 0; w->nblocks = 0;
         }
+    }
+    for (i = 0; i < n && wb->waves[i].codec != CODEC_VORBIS; i++) { }
+    if (i < n && wb->streamed && vorbis_reserve() != 0) {
+        cma_log("audio: %s: no memory for the Vorbis decoder\n", path);
+        goto fail;
     }
     if (wb->streamed) {
         wb->file = f;
@@ -819,9 +851,122 @@ static void start_pending(void)
     }
 }
 
+/* ---------------------------------------------------------------- Vorbis (stream thread only) */
+
+typedef struct {
+    uint32_t gen;                /* stream generation this decoder serves */
+    stb_vorbis* v;
+    const cma_wave* w;
+    uint32_t in_pos;             /* next byte of the Ogg file to read */
+    int in_len, in_off;          /* bytes in the input buffer / consumed */
+    float** out;                 /* decoded samples of the last frame, per channel */
+    int out_n, out_off, out_ch;
+    uint32_t frame;              /* source frame of the next output sample */
+    int ended;
+} cma_vdec;
+
+static cma_vdec g_vdec[CMA_MAX_STREAMS];
+
+/* more compressed input: 1 read, 0 end of the file, -1 error */
+static int vd_fill(cma_vdec* d, uint8_t* in, cma_file* file, uint64_t base)
+{
+    uint32_t room, n;
+    if (d->in_off > 0) {
+        memmove(in, in + d->in_off, (size_t)(d->in_len - d->in_off));
+        d->in_len -= d->in_off;
+        d->in_off = 0;
+    }
+    if (d->in_pos >= d->w->size) return 0;
+    room = VORBIS_IN - (uint32_t)d->in_len;
+    if (room == 0) return -1;
+    n = d->w->size - d->in_pos;
+    if (n > room) n = room;
+    if (cma_file_read_at(file, base + d->in_pos, in + d->in_len, n) != (int64_t)n) return -1;
+    d->in_len += (int)n;
+    d->in_pos += n;
+    return 1;
+}
+
+static int vd_open(cma_vdec* d, uint32_t gen, const cma_wave* w, uint8_t* mem, cma_file* file, uint64_t base)
+{
+    stb_vorbis_alloc a;
+    int used = 0, err = 0, r;
+    if (d->v) stb_vorbis_close(d->v);        /* with an arena this frees nothing */
+    memset(d, 0, sizeof(*d));
+    d->gen = gen;
+    d->w = w;
+    a.alloc_buffer = (char*)mem;
+    a.alloc_buffer_length_in_bytes = VORBIS_ARENA;
+    for (;;) {
+        r = vd_fill(d, mem + VORBIS_ARENA, file, base);
+        if (r < 0) return -1;
+        d->v = stb_vorbis_open_pushdata(mem + VORBIS_ARENA, d->in_len, &used, &err, &a);
+        if (d->v) { d->in_off = used; return 0; }
+        if (err != VORBIS_need_more_data || r == 0) return -1;
+    }
+}
+
+/* decoded samples available: 1, 0 end of the stream, -1 error */
+static int vd_more(cma_vdec* d, uint8_t* mem, cma_file* file, uint64_t base)
+{
+    while (d->out_off >= d->out_n) {
+        int ch = 0, n = 0, used, r;
+        float** out = NULL;
+        if (d->ended) return 0;
+        used = stb_vorbis_decode_frame_pushdata(d->v, mem + VORBIS_ARENA + d->in_off, d->in_len - d->in_off, &ch, &out, &n);
+        if (used == 0) {
+            r = vd_fill(d, mem + VORBIS_ARENA, file, base);
+            if (r < 0) return -1;
+            if (r == 0) { d->ended = 1; return 0; }
+            continue;
+        }
+        d->in_off += used;
+        if (n > 0 && ch > 0) { d->out = out; d->out_n = n; d->out_off = 0; d->out_ch = ch; }
+    }
+    return 1;
+}
+
+/* n blocks of 16-bit PCM (host order) starting at block `first` into dst: 0 ok, -1 error */
+static int vorbis_blocks(int si, uint32_t gen, const cma_wave* w, uint8_t* mem, cma_file* file, uint64_t base,
+                         uint32_t first, uint32_t n, uint8_t* dst)
+{
+    cma_vdec* d = &g_vdec[si];
+    uint32_t target = first * VORBIS_FPB, f, end = target + n * VORBIS_FPB;
+    int16_t* o = (int16_t*)dst;
+    int ch = w->channels, c, r;
+    if (d->gen != gen || d->w != w || !d->v || d->frame > target)
+        if (vd_open(d, gen, w, mem, file, base) != 0) { d->gen = 0; return -1; }
+    while (d->frame < target) {            /* skip to the block */
+        uint32_t k;
+        if ((r = vd_more(d, mem, file, base)) < 0) { d->gen = 0; return -1; }
+        if (r == 0) break;
+        k = (uint32_t)(d->out_n - d->out_off);
+        if (k > target - d->frame) k = target - d->frame;
+        d->out_off += (int)k;
+        d->frame += k;
+    }
+    for (f = target; f < end; f++, o += ch) {
+        if (d->frame == f && f < w->frames) {
+            if ((r = vd_more(d, mem, file, base)) < 0) { d->gen = 0; return -1; }
+            if (r > 0) {
+                for (c = 0; c < ch; c++) {
+                    float x = d->out[c < d->out_ch ? c : d->out_ch - 1][d->out_off] * 32767.0f;
+                    o[c] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : (int)x);
+                }
+                d->out_off++;
+                d->frame++;
+                continue;
+            }
+        }
+        for (c = 0; c < ch; c++) o[c] = 0;   /* past the end of the decoded stream */
+    }
+    return 0;
+}
+
 static void stream_thread(void* arg)
 {
-    static uint8_t tmp[CMA_READ_BLOCKS * CMA_SLOT_BYTES];
+    static int16_t samples[CMA_READ_BLOCKS * CMA_SLOT_BYTES / 2];      /* aligned for decoded samples */
+    uint8_t* tmp = (uint8_t*)samples;
     (void)arg;
     while (!E.quit) {
         int i, did = 0;
@@ -830,6 +975,7 @@ static void stream_thread(void* arg)
             uint32_t gen, n, first, room, j, align;
             uint64_t off;
             cma_file* file;
+            const cma_wave* w;
             int64_t got;
             cma_lock();
             if (!s->used || s->eof || s->wr - s->rd >= CMA_STREAM_SLOTS || !s->w || s->next_block >= s->w->nblocks) {
@@ -843,10 +989,14 @@ static void stream_thread(void* arg)
             if (n > CMA_READ_BLOCKS) n = CMA_READ_BLOCKS;
             align = s->w->block_align;
             first = s->next_block;
-            off = s->wb->data_offset + s->w->offset + (uint64_t)first * align;
+            off = s->wb->data_offset + s->w->offset;
             file = s->wb->file;
+            w = s->w;
             cma_unlock();
-            got = cma_file_read_at(file, off, tmp, n * align);
+            if (w->codec == CODEC_VORBIS)
+                got = vorbis_blocks(i, gen, w, g_vmem[i], file, off, first, n, tmp) == 0 ? (int64_t)n * align : -1;
+            else
+                got = cma_file_read_at(file, off + (uint64_t)first * align, tmp, n * align);
             cma_lock();
             if (s->used && s->gen == gen) {
                 if (got != (int64_t)n * align) {
@@ -917,6 +1067,8 @@ static void decode_block(const cma_wave* w, const uint8_t* src, int frames, int1
 {
     if (w->codec == CODEC_IMA) {
         decode_ima(src, w->channels, frames, dst);
+    } else if (w->codec == CODEC_VORBIS) {
+        memcpy(dst, src, (size_t)frames * w->channels * 2);     /* decoded by the stream thread */
     } else {
         int i, n = frames * w->channels;
         for (i = 0; i < n; i++) dst[i] = (int16_t)((src[2 * i] << 8) | src[2 * i + 1]);

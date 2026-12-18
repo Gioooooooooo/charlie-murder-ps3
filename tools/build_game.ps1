@@ -69,7 +69,7 @@ if (Has 'pc') {
     $opt = if ($DebugC) { '/Od /Zi' } else { '/O2 /Zi' }
     $src = @(Get-ChildItem "$Work\gen\game*.c" | ForEach-Object FullName) + (Get-ChildItem "$repo\runtime\*.c", "$repo\runtime\platform\*.c" | ForEach-Object FullName) +
            @("$repo\xna\native\xna_native.c", "$repo\xna\native\xna_net.c", "$repo\xna\native\xna_crypto.c", "$repo\xna\native\monocypher\monocypher.c", "$repo\xna\native\pc\cmgfx_pc.c", "$repo\xna\native\pc\crash_pc.c") +
-           @("$repo\xna\native\audio\cmaudio.c", "$repo\xna\native\audio\cmaudio_pc.c")   # audio: docs/AUDIO.md
+           @("$repo\xna\native\audio\cmaudio.c", "$repo\xna\native\audio\cmaudio_pc.c", "$repo\xna\native\audio\stb_vorbis.c")   # audio: docs/AUDIO.md
     $inc = "/I`"$repo\runtime`" /I`"$repo\xna\native`" /I`"$repo\xna\native\monocypher`" /I`"$repo\xna\native\rsx`" /I`"$repo\xna\native\audio`" /I`"$Work\gen`""
     # /bigobj: the generated file has more sections than the default COFF limit.
     # /fp:precise /fp:contract- : no FMA contraction, float results as in .NET.
