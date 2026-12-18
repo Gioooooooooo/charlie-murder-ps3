@@ -55,24 +55,21 @@ static u32 chain_size(u32 w, u32 h, u32 levels, u32 bytes, u32 block, u32 pitch,
    hardware; with 128-byte alignment RPCS3 did not write the last bytes of a surface back. */
 #define SURFACE_ALIGN (64u * 1024u)
 
-static cmgfx_texture *texture_new(u32 size, u32 align, int *err)
+/* allow_main: the data may go to main memory when local memory is full (cmgfx_memory.c) */
+static cmgfx_texture *texture_new(u32 size, u32 align, int allow_main, int *err)
 {
     cmgfx_texture *t = (cmgfx_texture *)calloc(1, sizeof(*t));
     if (!t) {
         if (err) *err = CMGFX_ERR_NOMEM;
         return NULL;
     }
-    t->mem = rsxMemalign(align, size);
-    if (!t->mem) {
+    t->size = size;
+    if (!cmgfx_mem_alloc(t, size, align, allow_main)) {
         free(t);
         if (err) *err = CMGFX_ERR_NOMEM;
         return NULL;
     }
-    rsxAddressToOffset(t->mem, &t->offset);
     t->magic = CMGFX_TEX_MAGIC;
-    t->size = size;
-    t->location = GCM_LOCATION_RSX;
-    D.stats.local_bytes_in_use += size;
     D.stats.textures_alive++;
     return t;
 }
@@ -104,7 +101,7 @@ cmgfx_texture *cmgfx_texture_create_raw(u32 width, u32 height, u32 levels, u32 g
         if (err) *err = CMGFX_ERR_FORMAT;
         return NULL;
     }
-    cmgfx_texture *t = texture_new(need, 128, err);
+    cmgfx_texture *t = texture_new(need, 128, 1, err);
     if (!t)
         return NULL;
     memcpy(t->mem, data, need);
@@ -154,7 +151,7 @@ cmgfx_texture *cmgfx_texture_alloc_target(u32 w, u32 h, int *err)
     }
     u32 pitch = (w * 4 + 63) & ~63u;
     u32 size = (pitch * h + SURFACE_ALIGN - 1) & ~(SURFACE_ALIGN - 1);
-    cmgfx_texture *t = texture_new(size, SURFACE_ALIGN, err);
+    cmgfx_texture *t = texture_new(size, SURFACE_ALIGN, 0, err);
     if (!t)
         return NULL;
     memset(t->mem, 0, size);   /* defined initial contents (transparent black) */

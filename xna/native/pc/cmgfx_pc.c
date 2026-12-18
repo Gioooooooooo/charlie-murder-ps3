@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdarg.h>
 
 #include "cmgfx.h"
 
@@ -89,7 +90,22 @@ GLFUNCS(DECL)
 #undef DECL
 typedef BOOL (WINAPI *PFN_wglSwapIntervalEXT)(int);
 
-#define LOG(...) printf("cmgfx-pc: " __VA_ARGS__)
+static void (*log_fn)(const char *text);
+void cmgfx_set_log(void (*fn)(const char *text)) { log_fn = fn; }
+static void pc_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    memcpy(buf, "cmgfx-pc: ", 10);
+    va_start(ap, fmt);
+    vsnprintf(buf + 10, sizeof(buf) - 10, fmt, ap);
+    va_end(ap);
+    if (log_fn)
+        log_fn(buf);
+    else
+        fputs(buf, stdout);
+}
+#define LOG(...) pc_log(__VA_ARGS__)
 
 #define TEX_MAGIC  0x434d5450u
 #define PROG_MAGIC 0x434d5050u
@@ -104,6 +120,7 @@ struct cmgfx_texture {
     uint32_t width, height, levels, gcm_format, bytes;
     GLuint id, fbo;
     int is_rt;
+    int in_main;             /* bookkeeping only: where the RSX backend would have put it */
 };
 
 typedef struct pc_param { char name[48]; GLint loc; int scalar; float v[4]; } pc_param;
@@ -149,6 +166,7 @@ static struct {
     uint32_t nverts;
     float aniso_max;
     cmgfx_stats stats;
+    uint32_t local_limit;    /* cmgfx_set_local_limit (bookkeeping on the PC) */
 } G;
 
 static void flush(void);
@@ -480,9 +498,27 @@ cmgfx_texture *cmgfx_texture_create_raw(uint32_t width, uint32_t height, uint32_
     }
     free(rgba);
     t->bytes = need;
-    G.stats.local_bytes_in_use += need;
+    /* OpenGL decides where the texture lives; the RSX backend's placement is mirrored as
+       bookkeeping so a capped run (cmgfx_set_local_limit) logs the same decisions */
+    if (G.local_limit && G.stats.local_bytes_in_use + need > G.local_limit) {
+        t->in_main = 1;
+        G.stats.main_bytes_in_use += need;
+        G.stats.textures_in_main++;
+        G.stats.local_fallbacks++;
+    } else {
+        G.stats.local_bytes_in_use += need;
+    }
     return t;
 }
+
+void cmgfx_set_local_limit(uint32_t bytes)
+{
+    G.local_limit = bytes;
+    LOG("memory: local memory for textures and render targets capped at %u KB (bookkeeping only on the PC)\n",
+        bytes / 1024);
+}
+
+int cmgfx_texture_in_main_memory(const cmgfx_texture *t) { return tex_valid(t) && t->in_main; }
 
 static uint32_t rd16be(const uint8_t *p) { return ((uint32_t)p[0] << 8) | p[1]; }
 static uint32_t rd32be(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
@@ -564,7 +600,12 @@ void cmgfx_texture_destroy(cmgfx_texture *t)
         p_glDeleteFramebuffers(1, &t->fbo);
     glDeleteTextures(1, &t->id);
     G.stats.textures_alive--;
-    G.stats.local_bytes_in_use -= t->bytes;
+    if (t->in_main) {
+        G.stats.main_bytes_in_use -= t->bytes;
+        G.stats.textures_in_main--;
+    } else {
+        G.stats.local_bytes_in_use -= t->bytes;
+    }
     t->magic = 0;
     free(t);
 }

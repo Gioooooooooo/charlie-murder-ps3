@@ -30,16 +30,39 @@
 #define CMGFX_GCM_UN         0x40
 #define CMGFX_REMAP_IDENTITY 0xAAE4
 
+/* A free range of a main-memory arena (cmgfx_memory.c). */
+typedef struct cmgfx_span {
+    u32 off, size;
+    struct cmgfx_span *next;
+} cmgfx_span;
+
+/* Main memory mapped into the RSX I/O address space, from which textures are sub-allocated
+   when local memory is full (cmgfx_memory.c). */
+typedef struct cmgfx_arena {
+    u8  *base;               /* CPU address, 1 MB aligned; NULL = slot unused */
+    u32 io;                  /* RSX I/O offset of base */
+    u32 size;                /* whole megabytes */
+    u32 used;
+    int owned;               /* 1: memalign + gcmMapMainMemory here, unmapped when empty;
+                                0: the rest of the rsxInit block (mapped by rsxInit) */
+    cmgfx_span *free;        /* free ranges sorted by offset, coalesced */
+} cmgfx_arena;
+
+#define CMGFX_MAX_ARENAS 16
+
 struct cmgfx_texture {
     u32 magic;
     u32 width, height, levels;
     u32 gcm_format;          /* CELL_GCM_TEXTURE_* incl. LN */
     u32 pitch;               /* bytes per row (block row for DXT); 0 when swizzled */
     u32 remap;
-    u32 location;            /* GCM_LOCATION_RSX */
-    u32 offset;              /* RSX offset */
-    u32 size;                /* bytes allocated */
-    void *mem;               /* CPU address (RSX local memory mapping) */
+    u32 location;            /* GCM_LOCATION_RSX, or GCM_LOCATION_CELL in a main-memory arena */
+    u32 offset;              /* RSX offset (local) or I/O offset (main) */
+    u32 size;                /* bytes requested */
+    void *mem;               /* CPU address (RSX local memory mapping or main memory) */
+    cmgfx_arena *arena;      /* main-memory arena holding mem, NULL = local memory */
+    u32 arena_off;           /* mem - arena->base */
+    u32 alloc_size;          /* bytes taken from the arena (size rounded up to 128) */
     u8  is_render_target;
     u8  pending_free;
     u16 _pad;
@@ -151,6 +174,10 @@ typedef struct cmgfx_device {
     cmgfx_texture *free_list;             /* textures waiting for their fence */
     cmgfx_stats stats;
     u64 tb_freq;
+
+    /* texture memory (cmgfx_memory.c) */
+    u32 local_limit;                      /* cap on stats.local_bytes_in_use, 0 = none */
+    cmgfx_arena arenas[CMGFX_MAX_ARENAS]; /* [0] = rest of the rsxInit block */
 } cmgfx_device;
 
 extern cmgfx_device cmgfx_dev;
@@ -167,6 +194,11 @@ int  cmgfx_ring_fits(const cmgfx_ring *r, u32 bytes, u32 align);
 void *cmgfx_ring_alloc(cmgfx_ring *r, u32 bytes, u32 align, u32 *offset_out, int *switched);
 u64  cmgfx_timebase(void);
 
+/* cmgfx_memory.c */
+void cmgfx_mem_init(void);
+int  cmgfx_mem_alloc(cmgfx_texture *t, u32 size, u32 align, int allow_main);
+void cmgfx_mem_free(cmgfx_texture *t);
+
 /* cmgfx_texture.c */
 void cmgfx_bind_texture(u32 unit, cmgfx_texture *t);
 int  cmgfx_texture_valid(const cmgfx_texture *t);
@@ -181,6 +213,8 @@ void cmgfx_program_release(cmgfx_program *p);
 void cmgfx_sprite_flush(void);
 void cmgfx_sprite_reset(void);
 
-#define CMGFX_LOG(...) printf("cmgfx: " __VA_ARGS__)
+/* "cmgfx: " + message, to the function set with cmgfx_set_log (default: stdout) */
+void cmgfx_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define CMGFX_LOG(...) cmgfx_log(__VA_ARGS__)
 
 #endif

@@ -86,6 +86,49 @@ int cil_thread_start(cil_thread_fn fn, void* arg, size_t stack_size)
 }
 #endif
 
+#if defined(__PPU__)
+#include <sys/thread.h>
+#ifndef CIL_MAIN_STACK_SIZE
+#define CIL_MAIN_STACK_SIZE (8u * 1024u * 1024u)
+#endif
+typedef struct main_call { int argc; char** argv; int (*entry)(int, char**); int result; } main_call;
+static size_t g_main_stack;
+static void main_thread(void* p)
+{
+    main_call* c = (main_call*)p;
+    c->result = c->entry(c->argc, c->argv);
+    sysThreadExit(0);
+}
+int cil_platform_main(int argc, char** argv, int (*entry)(int, char**))
+{
+    static main_call c;
+    sys_ppu_thread_t id;
+    u64 ret = 0;
+    c.argc = argc; c.argv = argv; c.entry = entry; c.result = 0;
+    /* priority 1001 as the primary thread (ps3_params.c), joinable */
+    if (sysThreadCreate(&id, main_thread, &c, 1001, CIL_MAIN_STACK_SIZE, THREAD_JOINABLE, (char*)"cil2c main") != 0) {
+        g_main_stack = 1024u * 1024u;
+        return entry(argc, argv);   /* no thread: run on the 1 MB primary stack */
+    }
+    g_main_stack = CIL_MAIN_STACK_SIZE;
+    sysThreadJoin(id, &ret);
+    return c.result;
+}
+size_t cil_platform_main_stack_size(void) { return g_main_stack; }
+#else
+int cil_platform_main(int argc, char** argv, int (*entry)(int, char**)) { return entry(argc, argv); }
+size_t cil_platform_main_stack_size(void)
+{
+#if defined(_WIN32)
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    return (size_t)(hi - lo);
+#else
+    return 0;
+#endif
+}
+#endif
+
 static int g_argc;
 static char** g_argv;
 void cil_platform_set_args(int argc, char** argv) { g_argc = argc; g_argv = argv; }
@@ -155,6 +198,15 @@ int64_t cil_platform_ticks(void)
 }
 void cil_platform_sleep_ms(int32_t ms) { if (ms > 0) usleep((useconds_t)ms * 1000u); }
 #endif
+
+static int g_seed_set;
+static int32_t g_seed;
+void cil_platform_set_random_seed(int32_t seed) { g_seed = seed; g_seed_set = 1; }
+int32_t cil_platform_random_seed(void)
+{
+    if (g_seed_set) return g_seed;
+    return (int32_t)(cil_platform_ticks() & 0x7FFFFFFF);
+}
 
 const char* cil_platform_getenv(const char* name)
 {

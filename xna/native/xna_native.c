@@ -51,11 +51,21 @@
 
 static void logf_(const char* fmt, ...);
 #include <stdarg.h>
+
+/* deepest stack use seen at the sample points (log lines, texture loads, frame ends) */
+static size_t g_stack_max;
+static void stack_sample(void)
+{
+    size_t d = cil_gc_stack_depth();
+    if (d > g_stack_max) g_stack_max = d;
+}
+
 static void logf_(const char* fmt, ...)
 {
     char buf[1024];
     int n;
     va_list ap;
+    stack_sample();
     va_start(ap, fmt);
     n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
@@ -104,12 +114,15 @@ static struct {
     int nshots;
     int exit_frame;
     int log_every;
-    struct { int from, to; uint32_t buttons; } input[MAX_INPUTS];
+    struct { int from, to, period, len; uint32_t buttons; } input[MAX_INPUTS];   /* period 0: held throughout */
     int ninput;
     int frame;                 /* frame being built (input applies to it) */
     int64_t last_log_ticks;
     int last_log_frame;
     int quit;
+    int vram_limit_mb;         /* vram_limit=N: cap RSX local memory for textures (cmgfx_set_local_limit) */
+    int lockstep;              /* lockstep=1: exactly one Update per frame (Game.Run), runs replay exactly */
+    int novsync;               /* novsync=1: present without waiting for vblank */
 } A = { {0}, 0, -1, 300 };
 
 static uint32_t button_by_name(const char* n, size_t len)
@@ -139,13 +152,27 @@ static void parse_setting(const char* key, const char* val)
         A.exit_frame = atoi(val);
     } else if (strcmp(key, "log_every") == 0) {
         A.log_every = atoi(val);
+    } else if (strcmp(key, "vram_limit") == 0) {
+        A.vram_limit_mb = atoi(val);
+    } else if (strcmp(key, "lockstep") == 0) {
+        A.lockstep = atoi(val);
+    } else if (strcmp(key, "novsync") == 0) {
+        A.novsync = atoi(val);
+    } else if (strcmp(key, "trace_files") == 0) {
+        cil_io_set_trace(atoi(val));
+    } else if (strcmp(key, "seed") == 0) {
+        cil_platform_set_random_seed(atoi(val));
+        logf_("xna: automation: System.Random seed %d\n", atoi(val));
     } else if (strcmp(key, "input") == 0) {
         const char* p = val;
         while (*p && A.ninput < MAX_INPUTS) {
-            int from = atoi(p), to = from;
+            int from = atoi(p), to = from, period = 0, len = 0;
             uint32_t b = 0;
             while (*p >= '0' && *p <= '9') p++;
             if (*p == '-') { p++; to = atoi(p); while (*p >= '0' && *p <= '9') p++; }
+            /* from-to/period/len: held for len frames out of every period frames */
+            if (*p == '/') { p++; period = atoi(p); while (*p >= '0' && *p <= '9') p++; len = 1; }
+            if (*p == '/') { p++; len = atoi(p); while (*p >= '0' && *p <= '9') p++; }
             if (*p == ':') p++;
             for (;;) {
                 const char* s = p;
@@ -155,6 +182,7 @@ static void parse_setting(const char* key, const char* val)
                 break;
             }
             A.input[A.ninput].from = from; A.input[A.ninput].to = to; A.input[A.ninput].buttons = b;
+            A.input[A.ninput].period = period; A.input[A.ninput].len = len;
             A.ninput++;
             if (*p == ';' || *p == ',') p++;
         }
@@ -186,19 +214,30 @@ static void load_automation(void)
         if ((v = getenv("CM_SHOTS")) != NULL) { A.nshots = 0; parse_setting("shots", v); }
         if ((v = getenv("CM_EXIT")) != NULL) parse_setting("exit", v);
         if ((v = getenv("CM_LOG_EVERY")) != NULL) parse_setting("log_every", v);
+        if ((v = getenv("CM_VRAM_LIMIT")) != NULL) parse_setting("vram_limit", v);
+        if ((v = getenv("CM_LOCKSTEP")) != NULL) parse_setting("lockstep", v);
+        if ((v = getenv("CM_NOVSYNC")) != NULL) parse_setting("novsync", v);
+        if ((v = getenv("CM_SEED")) != NULL) parse_setting("seed", v);
+        if ((v = getenv("CM_TRACE_FILES")) != NULL) parse_setting("trace_files", v);
         if ((v = getenv("CM_INPUT")) != NULL) { A.ninput = 0; parse_setting("input", v); }
     }
 #endif
     if (A.nshots || A.exit_frame >= 0 || A.ninput)
         logf_("xna: automation: %d screenshot frames, exit at %d, %d input ranges\n", A.nshots, A.exit_frame, A.ninput);
+    if (A.lockstep || A.novsync)
+        logf_("xna: automation: lockstep %d, novsync %d\n", A.lockstep, A.novsync);
 }
+
+uint8_t xna_automation_lockstep(void) { return (uint8_t)(A.lockstep != 0); }
 
 static uint32_t scripted_buttons(void)
 {
     uint32_t b = 0;
     int i;
     for (i = 0; i < A.ninput; i++)
-        if (A.frame >= A.input[i].from && A.frame <= A.input[i].to) b |= A.input[i].buttons;
+        if (A.frame >= A.input[i].from && A.frame <= A.input[i].to &&
+            (A.input[i].period <= 0 || (A.frame - A.input[i].from) % A.input[i].period < A.input[i].len))
+            b |= A.input[i].buttons;
     return b;
 }
 
@@ -298,7 +337,8 @@ void xna_platform_init(void)
         xna_pc_install_crash_handler();
     }
 #endif
-    logf_("xna: title folder \"%s\"\n", cil_io_root());
+    logf_("xna: title folder \"%s\", main thread stack %u KB\n", cil_io_root(),
+          (unsigned)(cil_platform_main_stack_size() / 1024));
     load_automation();
 }
 
@@ -334,9 +374,10 @@ void xna_frame_end(int32_t frame)
         cmgfx_stats st;
         cmgfx_get_stats(&st);
         if (A.last_log_ticks != 0 && secs > 0)
-            logf_("xna: frame %d, %.1f fps, managed heap %.1f MB, %u textures %.1f MB in video memory\n", frame,
-                  (double)(frame - A.last_log_frame) / secs, (double)cil_gc_total_memory() / 1048576.0,
-                  (unsigned)st.textures_alive, (double)st.local_bytes_in_use / 1048576.0);
+            logf_("xna: frame %d, %.1f fps, managed heap %.1f MB, %u textures %.1f MB in video memory, %u %.1f MB in main memory, stack max %u KB\n",
+                  frame, (double)(frame - A.last_log_frame) / secs, (double)cil_gc_total_memory() / 1048576.0,
+                  (unsigned)(st.textures_alive - st.textures_in_main), (double)st.local_bytes_in_use / 1048576.0,
+                  (unsigned)st.textures_in_main, (double)st.main_bytes_in_use / 1048576.0, (unsigned)(g_stack_max / 1024));
         else
             logf_("xna: frame %d\n", frame);
         A.last_log_ticks = now;
@@ -380,10 +421,19 @@ void xna_make_dir(cil_string* path)
 
 /* ------------------------------------------------------------------ graphics */
 
+static void cmgfx_log_line(const char* text) { logf_("%s", text); }
+
 int32_t xna_gfx_init(int32_t width, int32_t height, int32_t vsync)
 {
-    int rc = cmgfx_init_default((uint32_t)width, (uint32_t)height, (uint32_t)vsync);
+    int rc;
+    cmgfx_set_log(cmgfx_log_line);   /* cmgfx's messages into the run log too (cm_log.txt on the PS3) */
+    if (A.novsync) vsync = 0;
+    rc = cmgfx_init_default((uint32_t)width, (uint32_t)height, (uint32_t)vsync);
     logf_("xna: cmgfx_init_default(%d, %d, vsync %d) -> %d\n", width, height, vsync, rc);
+    if (rc == 0 && A.vram_limit_mb > 0) {
+        cmgfx_set_local_limit((uint32_t)A.vram_limit_mb << 20);
+        logf_("xna: automation: video memory for textures capped at %d MB\n", A.vram_limit_mb);
+    }
     return rc;
 }
 
@@ -431,10 +481,16 @@ intptr_t xna_tex_load_file(cil_string* path, int32_t* width, int32_t* height, in
     free(buf);
     if (!t) logf_("xna: texture %s: cmgfx error %d\n", p, e);
     else {
+        cmgfx_stats st;
         g_tex_bytes += (uint64_t)n;
         g_tex_count++;
         *width = (int32_t)cmgfx_texture_width(t);
         *height = (int32_t)cmgfx_texture_height(t);
+        cmgfx_get_stats(&st);
+        logf_("xna: texture %s %dx%d %ld KB -> %s memory (video %.1f MB, main %.1f MB)\n",
+              strncmp(p, cil_io_root(), strlen(cil_io_root())) == 0 ? p + strlen(cil_io_root()) : p, *width, *height, n / 1024,
+              cmgfx_texture_in_main_memory(t) ? "main" : "video", (double)st.local_bytes_in_use / 1048576.0,
+              (double)st.main_bytes_in_use / 1048576.0);
     }
     free(p);
     *err = e;
@@ -449,7 +505,14 @@ intptr_t xna_rt_create(int32_t width, int32_t height, int32_t* err)
     return (intptr_t)t;
 }
 
-void xna_tex_destroy(intptr_t tex) { if (tex) cmgfx_texture_destroy((cmgfx_texture*)tex); }
+void xna_tex_destroy(intptr_t tex)
+{
+    cmgfx_texture* t = (cmgfx_texture*)tex;
+    if (!t) return;
+    logf_("xna: texture %ux%u in %s memory released (Dispose / ContentManager.Unload)\n", cmgfx_texture_width(t),
+          cmgfx_texture_height(t), cmgfx_texture_in_main_memory(t) ? "main" : "video");
+    cmgfx_texture_destroy(t);
+}
 int32_t xna_tex_width(intptr_t tex) { return tex ? (int32_t)cmgfx_texture_width((cmgfx_texture*)tex) : 0; }
 int32_t xna_tex_height(intptr_t tex) { return tex ? (int32_t)cmgfx_texture_height((cmgfx_texture*)tex) : 0; }
 

@@ -129,13 +129,23 @@ namespace Microsoft.Xna.Framework
             long target = targetElapsedTime.Ticks;
             long last = Native.Ticks();
             long accumulated = target;   // the first frame updates once
+            // Test automation (lockstep=1): one Update of TargetElapsedTime per frame whatever the
+            // real time, so a scripted run is the same sequence of game steps on every machine
+            // and build (slower than real time when the machine is slow, faster with novsync).
+            bool lockstep = Native.AutomationLockstep();
             while (!exitRequested && !Native.QuitRequested())
             {
                 long now = Native.Ticks();
                 long delta = now - last;
                 if (delta < 0) delta = 0;
                 last = now;
-                if (fixedTimeStep)
+                if (lockstep)
+                {
+                    total = total + targetElapsedTime;
+                    gameTime.Set(total, targetElapsedTime, false);
+                    Update(gameTime);
+                }
+                else if (fixedTimeStep)
                 {
                     accumulated += delta;
                     if (accumulated < target)

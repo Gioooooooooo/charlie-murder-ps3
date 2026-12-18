@@ -389,7 +389,9 @@ public sealed partial class Compiler
         o.Append($"cil_string* cil_glue_to_string(cil_object* o)\n{{\n    return ((cil_string* (*)(void*))CIL_VSLOT(o, {SlotOf(objectToString)}))(o);\n}}\n\n");
 
         o.Append($"/* entry point: {MethodCompiler.Comment(Describe(Entry))} */\n");
-        o.Append("int main(int argc, char** argv)\n{\n");
+        // The program body runs through cil_platform_main, which on the PS3 moves it to a thread
+        // with a bigger stack than lv2 allows the primary thread (runtime/platform/cil_platform.h).
+        o.Append("static int cil_program_main(int argc, char** argv)\n{\n");
         o.Append("    void* stack_base = NULL;\n");
         o.Append("    cil_platform_set_args(argc, argv);\n");
         o.Append("    cil_rt_init((void*)&stack_base);\n");
@@ -418,5 +420,6 @@ public sealed partial class Compiler
         {
             o.Append($"    int32_t r = (int32_t){call};\n    cil_rt_shutdown();\n    cil_platform_exit((int)r);\n    return (int)r;\n}}\n");
         }
+        o.Append("int main(int argc, char** argv)\n{\n    return cil_platform_main(argc, argv, cil_program_main);\n}\n");
     }
 }

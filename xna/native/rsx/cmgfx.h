@@ -99,6 +99,11 @@ typedef struct cmgfx_config {
     uint32_t program_ring_size;    /* fragment-program instance ring (RSX local memory); default 256 KB */
     uint32_t force_offscreen;      /* 1 = always render into an offscreen back buffer and scale at present */
     uint32_t present_filter;       /* CMGFX_FILTER_LINEAR or _POINT for the scaled present */
+    uint32_t local_limit;          /* bytes of RSX local memory textures and render targets may take;
+                                      0 = no cap (the whole local heap). A test option: see
+                                      cmgfx_set_local_limit. */
+    uint32_t main_limit;           /* main memory mapped for textures beyond the rsxInit block when
+                                      local memory is full; default 128 MB */
 } cmgfx_config;
 
 typedef struct cmgfx_stats {
@@ -112,8 +117,17 @@ typedef struct cmgfx_stats {
     uint64_t timeouts;             /* RSX waits that gave up (fence, finish, flip, wrap): RSX hung */
     uint64_t cmd_wraps;            /* command buffer wrap-arounds */
     uint32_t local_bytes_in_use;   /* RSX local memory held by textures / targets */
-    uint32_t textures_alive;
+    uint32_t textures_alive;       /* textures and render targets, wherever their data is */
+    uint32_t main_bytes_in_use;    /* texture data in main memory (GCM_LOCATION_CELL) */
+    uint32_t textures_in_main;     /* textures whose data is in main memory */
+    uint32_t main_mapped_bytes;    /* main memory mapped for textures (arenas, without the rsxInit block) */
+    uint32_t local_fallbacks;      /* textures placed in main memory because local memory was full */
+    uint32_t forced_collects;      /* full RSX finishes to free pending textures under memory pressure */
 } cmgfx_stats;
+
+/* Where cmgfx's own messages go (init, memory placement, timeouts); NULL = stdout. The game
+   sends them to its run log, which on the PS3 can be read while the program runs. */
+void cmgfx_set_log(void (*fn)(const char *text));
 
 void cmgfx_config_defaults(cmgfx_config *cfg);
 int  cmgfx_init(const cmgfx_config *cfg);
@@ -187,6 +201,19 @@ cmgfx_texture *cmgfx_render_target_create(uint32_t width, uint32_t height, int *
 
 /* Frees the texture once the RSX has passed its last possible use (deferred). */
 void cmgfx_texture_destroy(cmgfx_texture *tex);
+
+/* Where texture data goes (docs/RSX-BACKEND.md section 4): RSX local memory first. When it
+   does not fit (the local heap is exhausted, or the cap below would be exceeded), textures
+   whose destruction is pending are freed after an RSX finish and local memory is tried
+   again; then the texture goes to main memory mapped for the RSX (GCM_LOCATION_CELL).
+   Render targets always stay in local memory. On the PC the placement is bookkeeping only
+   (OpenGL decides), so the same logs and statistics come out of a capped run. */
+
+/* Caps the RSX local memory textures and render targets may take (bytes; 0 = no cap).
+   Applies to allocations made after the call. Used to test the main-memory fallback. */
+void cmgfx_set_local_limit(uint32_t bytes);
+/* 1 if the texture's data is in main memory, 0 if it is in RSX local memory. */
+int  cmgfx_texture_in_main_memory(const cmgfx_texture *tex);
 
 uint32_t cmgfx_texture_width(const cmgfx_texture *tex);
 uint32_t cmgfx_texture_height(const cmgfx_texture *tex);

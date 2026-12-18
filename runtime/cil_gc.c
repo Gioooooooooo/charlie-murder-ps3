@@ -42,6 +42,14 @@ static uintptr_t g_heap_lo, g_heap_hi;
 
 static size_t g_collections, g_freed_objects, g_freed_bytes;
 
+size_t cil_gc_stack_depth(void)
+{
+    volatile char here = 0;
+    const char* p = (const char*)&here;
+    if (!g_stack_base) return 0;
+    return (size_t)(g_stack_base > p ? g_stack_base - p : p - g_stack_base);
+}
+
 void cil_gc_set_stack_base(void* base)
 {
     const char* s;
