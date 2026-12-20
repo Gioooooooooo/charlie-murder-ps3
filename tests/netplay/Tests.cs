@@ -85,6 +85,7 @@ namespace Microsoft.Xna.Framework
             RulesTests.AddTo(Add);
             JoinTests.AddTo(Add);
             RelayTests.AddTo(Add);
+            QuickMatchTests.AddTo(Add);
             if (args.Length > 2 && args[0] == "live") { RelayTests.Live(args); return failures == 0 ? 0 : 1; }
             if (args.Length == 0) { for (int i = 0; i < names.Count; i++) Console.WriteLine(names[i]); return 0; }
             Native.Verbose = args.Length > 1;

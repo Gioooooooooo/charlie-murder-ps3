@@ -1,7 +1,9 @@
 # LAN co-op
 
 The game's own online menus work over the local network: **Xbox LIVE Match > Quick Match** joins an
-open game on the LAN, or hosts one if there is none. No server or account is needed.
+open game on the LAN, or hosts one if there is none. No server or account is needed. On a console that CellLink
+knows, Quick Match also asks the CellLink server, which picks an open game of anybody on it, also in another house
+(see "Quick Match on CellLink's server" below).
 
 `Microsoft.Xna.Framework.Net` is implemented in the XNA layer, so the game itself is unchanged:
 
@@ -11,11 +13,11 @@ open game on the LAN, or hosts one if there is none. No server or account is nee
 | `xna/Xna/NetTransport.cs` | Packet format; reliable, ordered delivery; splitting of long messages |
 | `xna/Xna/NetRelay.cs` | Play between different houses: the way through a relay |
 | `xna/Xna/NetCrypto.cs` | Encryption: key exchange, keys of a connection, room key |
-| `xna/Xna/NetCellLink.cs` | Joining by a ticket, and the status file for CellLink |
+| `xna/Xna/NetCellLink.cs` | Joining by a ticket, the status file for CellLink, and Quick Match on CellLink's server |
 | `xna/Xna/NetRules.cs` | Which game messages a player may send; scores and bans |
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
 | `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3; the system's random numbers |
-| `xna/native/xna_celllink.c` | The thread that reads and writes CellLink's files |
+| `xna/native/xna_celllink.c` | The thread that reads and writes CellLink's files (status, tickets, searches) |
 | `xna/native/xna_crypto.c`, `xna/native/monocypher/` | Monocypher 4.0.2, unmodified, and the calls into it |
 
 ## How it works
@@ -157,6 +159,37 @@ copies at most 2 KB under a lock. (The PC build and the tests use the same threa
 
 A ticket can name a relay for friends in other houses, see below.
 
+## Quick Match on CellLink's server
+
+One CellLink server, everybody on it: Quick Match finds the open games of all of them, not only those on the own
+network. CellLink's `docs/designs/quick-match.md` is the contract. The game only has Quick Match (no list of games),
+so it always asks with `kind=quick`.
+
+* `BeginFind` writes **`celllink_search.txt`** (`CELLLINK-SEARCH 1`, `id`, `kind=quick`, `max` = the players who join,
+  `title=58410b83`) and goes on searching the network as before. It only does so if CellLink has written the console's
+  identity (`/dev_hdd0/celllink/identity.txt`, looked for every 10 s; on the PC `<title folder>/../../../celllink/`):
+  elsewhere nothing changes.
+* CellLink reads the search at its next read of the status (every 5 s), deletes it and picks the best open game
+  (`open=1` in the host's status: never a private or full one; same version; direct before relayed). It writes the normal
+  join ticket and then **`celllink_found.txt`** with `result=joining` and the ticket's id, or `result=none`.
+* While a search runs the thread looks for the answer and for tickets every 100 ms. A ticket that comes during a search
+  is held, not turned into an invitation. The one that the answer names becomes a session in the search's result, with
+  the ticket's key, invite secret and relay, and the game's own Quick Match joins it with `BeginJoin` (which enters the
+  relay first). There is no invitation and no question. Other tickets that came meanwhile are invitations once the search
+  is over; one that the answer named but that comes too late (4 s after the answer) joins nothing.
+* The search waits for CellLink, because it picks among everybody, also among the sessions on this network: up to 7 s
+  for the answer, 3 s after a search that got none, until CellLink answers again. A session heard on the network as well
+  is joined directly (the game takes the shortest time; CellLink's has the `ping` of the answer, or 60 ms, 150 through a relay).
+* `result=none`, `error` or `games`, no answer, or a ticket that cannot be used: the search ends with what the network
+  gave, and with nothing the game hosts, as it always does. That game is then open, and CellLink sends the next player
+  into it. A message in the answer is logged (`celllink: Quick Match: ...`); the game has no place to show it.
+* An answer is read only if the whole file is right and its id is that of the search; the search file is deleted when
+  the search ends, and one of a crashed run when the program starts.
+
+A host's status says `open=1` while Quick Match may bring players: a public game with room, in the lobby (or later, if
+it allows joining then). Who joins by Quick Match through CellLink proves the invite secret, like a ticket, so this
+also works through the relay, where a host never answers a search.
+
 ## Through a relay
 
 Players in different houses reach each other without opening a router port: each machine sends only to a
@@ -222,6 +255,8 @@ there are accounts (`NetIdentity` is the place for an account id).
 * Play over the internet: the relay works in tests, but nobody has played through it yet, and tickets only
   reach consoles in the home network.
 * Sending an invitation from inside the game ("Invite friends"): CellLink does that.
+* A list of open games to choose from (`kind=list`, `kind=join`): the game's menu has no such screen. CellLink's
+  website and XMB show the list.
 * Adding a second local player to an online session is implemented but untested: the XNA layer signs
   in one profile.
 
@@ -235,6 +270,8 @@ real Monocypher, which it also checks against published test vectors. It needs n
 players, shortened and random packets, rates, and sessions with a cheating client or host.
 `JoinTests.cs` writes tickets from a host's status file, as CellLink does, and `test_celllink.c` tests the
 thread on the real disk. `--mutations` breaks the security checks of joining one by one and expects a test to fail each time.
+`QuickMatchTests.cs` is CellLink for Quick Match: it reads the search, writes the ticket and the answer, in both orders,
+late, damaged or not at all, and a guest in another house joins through the relay.
 `RelayTests.cs` plays through a simulated relay: loss, delay and reordering, a relay that restarts or goes away, players whose
 address changes, forged packets, and a host with players on both sides. With `--relay <path of relay.py>` four machines also
 play through the real one on 127.0.0.1.
@@ -250,6 +287,7 @@ Run two copies of the PC build with different title folders (`CIL2C_ROOT`) and, 
 | `CM_PLAYER_NAME` | the player's name |
 | `CM_NET_LOSS=15` | drop 15% of the packets sent |
 | `CM_TRACE_THROWS=1` | print where every managed exception is thrown, also the ones the game ignores |
+| `CM_NET_NO_BROADCAST=1` | searches reach nobody on the network, as between houses (for Quick Match through CellLink) |
 
 | Check (2026-12-16) | Result |
 | --- | --- |

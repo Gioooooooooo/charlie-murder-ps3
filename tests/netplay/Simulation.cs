@@ -68,6 +68,26 @@ namespace Microsoft.Xna.Framework
             Node.Ticket = null;
             return n;
         }
+        // a search exists from CellLinkSearch until it is called with 0; meanwhile an answer can be taken
+        internal static void CellLinkSearch(byte[] text, int length)
+        {
+            Node.Found = null;
+            Node.Search = null;
+            if (length == 0) return;
+            Node.Search = "";
+            for (int i = 0; i < length; i++) Node.Search += (char)text[i];
+            Node.Searches++;
+        }
+        internal static int CellLinkFound(byte[] text)
+        {
+            if (Node.Search == null || Node.Found == null) return 0;
+            int n = Math.Min(Node.Found.Length, text.Length);
+            for (int i = 0; i < n; i++) text[i] = (byte)Node.Found[i];
+            Node.Found = null;
+            if (n == 0) { text[0] = 0; n = 1; }      // as xna_celllink.c hands over an empty file
+            return n;
+        }
+        internal static int CellLinkManaged() { return Node.Managed ? 1 : 0; }
         internal static string NetPlayerName() { return "Player"; }
         internal static void NetSend(uint ip, int port, byte[] data, int length) 
         {
@@ -76,6 +96,7 @@ namespace Microsoft.Xna.Framework
         }
         internal static void NetBroadcast(byte[] data, int length)
         {
+            if (World.NoBroadcast) return;
             for (int i = 0; i < World.Nodes.Count && !World.Live; i++) World.Send(Node.Ip, Node.Port, World.Nodes[i].Ip, World.Nodes[i].Port, data, length);
         }
         internal static int NetReceive(byte[] buffer, out uint ip, out int port)
@@ -126,6 +147,7 @@ namespace Microsoft.Xna.Framework
         internal static SimRelay Relay;                        // RelayTests.cs
         internal static bool Live;                             // real sockets and real time
         internal static Func<Packet, bool> Filter;             // false = drop
+        internal static bool NoBroadcast;                      // the machines are in different networks, but can reach each other
 
         internal static void Reset(int seed)
         {
@@ -138,7 +160,7 @@ namespace Microsoft.Xna.Framework
             ReceiveBuffer = 65536;
             BytesSent = PacketsSent = 0;
             Filter = null;
-            NoRandom = Live = false;
+            NoRandom = Live = NoBroadcast = false;
             FixedRandom = null;
             Relay = null;
             Native.Node = null;
@@ -235,6 +257,9 @@ namespace Microsoft.Xna.Framework
         internal byte[] Room;                                    // the key of a private game
         internal NetCellLink CellLink;                           // null: without the files
         internal string Ticket, Status = "";                     // celllink_join.txt and celllink_status.txt
+        internal string Search, Found;                           // celllink_search.txt and celllink_found.txt
+        internal int Searches;
+        internal bool Managed;                                   // CellLink has written this console's identity
         internal readonly List<long> StatusWritten = new List<long>();
         internal int Invited;                                    // InviteAccepted events
         internal bool Asked, SaysNo;                             // the game's question whether to leave this session
@@ -289,6 +314,7 @@ namespace Microsoft.Xna.Framework
             Native.Node = this;
             Leave();
             NetCrypto.SetRoomKey(Room);
+            NetCellLink.Current = CellLink;
             operation = NetworkSession.BeginFind(NetworkSessionType.PlayerMatch, Gamers(), Properties(), null, null);
             State = Finding;
             Native.Node = null;
@@ -407,6 +433,15 @@ namespace Microsoft.Xna.Framework
             State = Ended;
         }
 
+        /// <summary>As the game chooses: the shortest time, the first of equal ones (it compares only the milliseconds).</summary>
+        internal static int Best(AvailableNetworkSessionCollection l)
+        {
+            int best = 0;
+            for (int i = 1; i < l.Count; i++)
+                if (l[i].QualityOfService.AverageRoundtripTime.Milliseconds < l[best].QualityOfService.AverageRoundtripTime.Milliseconds) best = i;
+            return best;
+        }
+
         internal void RunFrame()
         {
             frame++;
@@ -428,7 +463,7 @@ namespace Microsoft.Xna.Framework
                     break;
                 case Probing:
                     if (World.Now - probing <= 1000 * World.Ms) break;
-                    operation = NetworkSession.BeginJoin(available[0], null, null);
+                    operation = NetworkSession.BeginJoin(available[Best(available)], null, null);
                     State = Joining;
                     break;
                 case Joining:

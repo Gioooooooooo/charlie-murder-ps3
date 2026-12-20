@@ -11,6 +11,8 @@
 
 #define STATUS "celllink_status.txt"
 #define TICKET "celllink_join.txt"
+#define SEARCH "celllink_search.txt"
+#define FOUND "celllink_found.txt"
 
 static int failures;
 static void check(int ok, const char* what) { if (!ok) { failures++; printf("  FAIL: %s\n", what); } }
@@ -35,12 +37,70 @@ static int take(char* buf, int ms)
 
 static void take_back(void) { DeleteFileA(TICKET); }
 
+static int answer(char* buf, int ms)
+{
+    int n = 0;
+    for (; n == 0 && ms > 0; ms -= 10) { n = celllink_found(buf, CELLLINK_MAX_FOUND + 1); if (!n) Sleep(10); }
+    return n;
+}
+static int appears(const char* path, int size, int ms)
+{
+    for (; ms > 0; ms -= 10) { if (size_of(path) == size) return 1; Sleep(10); }
+    return size_of(path) == size;
+}
+
+/* Quick Match: the search file, and CellLink's answer */
+static void searching(void)
+{
+    static char buf[CELLLINK_MAX_FOUND + 1];
+    const char* q = "CELLLINK-SEARCH 1\nid=00000000000000aa\n";
+    DWORD t;
+    check(size_of(SEARCH) == -1, "a search file of an earlier run is deleted when the thread starts");
+    check(celllink_found(buf, sizeof(buf)) == 0, "no answer without a search");
+    put(FOUND, 'z', 10);      /* the answer to an earlier search */
+    t = GetTickCount();
+    celllink_search(q, (int)strlen(q));
+    check(GetTickCount() - t < 50, "the game does not wait");
+    check(appears(SEARCH, (int)strlen(q), 500) && size_of(SEARCH ".tmp") == -1, "the search is written");
+    check(answer(buf, 400) == 0 && size_of(FOUND) == -1, "an old answer is deleted, not handed over");
+    put(FOUND, 'x', 100);
+    check(answer(buf, 500) == 100 && buf[0] == 'x' && buf[99] == 'x' && size_of(FOUND) == -1, "the answer is taken within 100 ms or so, and deleted");
+    check(celllink_found(buf, sizeof(buf)) == 0, "once");
+    put(FOUND, 'y', 20000);
+    check(answer(buf, 500) == CELLLINK_MAX_FOUND + 1 && size_of(FOUND) == -1, "of one that is too large there is a byte too many");
+    put(FOUND, 'w', 0);
+    check(answer(buf, 500) == 1 && buf[0] == 0, "an empty one is something");
+    /* one that the game has not taken waits, and the next is left on the disk until then */
+    put(FOUND, 'a', 5);
+    Sleep(300);
+    put(FOUND, 'b', 6);
+    Sleep(300);
+    check(size_of(FOUND) == 6, "the second waits on the disk");
+    check(answer(buf, 100) == 5 && buf[0] == 'a', "the first");
+    check(answer(buf, 500) == 6 && buf[0] == 'b', "then the second");
+    /* the search ends */
+    put(FOUND, 'c', 7);
+    Sleep(300);
+    celllink_search(NULL, 0);
+    check(celllink_found(buf, sizeof(buf)) == 0, "an answer that was not taken is dropped when the search ends");
+    check(appears(SEARCH, -1, 500), "the search file is deleted");
+    put(FOUND, 'd', 8);
+    Sleep(400);
+    check(size_of(FOUND) == 8 && celllink_found(buf, sizeof(buf)) == 0, "without a search nothing is read");
+    DeleteFileA(FOUND);
+    /* a search that is still going on when the program ends is deleted */
+    celllink_search(q, (int)strlen(q));
+    check(appears(SEARCH, (int)strlen(q), 500), "searching again");
+}
+
 int main(void)
 {
     static char buf[4096], text[2048];
     int i, whole = 0, n;
     DWORD slowest = 0;
     DeleteFileA(STATUS);
+    DeleteFileA(FOUND);
+    put(SEARCH, 's', 30);       /* a run that crashed while it searched */
     put(TICKET, 'a', 100);      /* it is there before the program starts */
     check(celllink_start("") && celllink_start(""), "starts once");
     n = take(buf, 1000);
@@ -73,6 +133,8 @@ int main(void)
     check(take(buf, 2500) == 0, "and said once");
     SetFileAttributesA(TICKET, FILE_ATTRIBUTE_NORMAL);
     check(take(buf, 4000) == 10, "and used when it can be deleted");
+
+    searching();
 
     /* a reader sees whole files only, and the game's call does not wait for the disk */
     for (i = 0; i < 300; i++) {
@@ -116,6 +178,7 @@ int main(void)
     }
     check(celllink_wait(1000), "the last status is written in time");
     check(size_of(STATUS) == 5 && size_of(STATUS ".tmp") == -1, "and nothing is left over");
+    check(size_of(SEARCH) == -1 && size_of(SEARCH ".tmp") == -1, "nor a search");
     if (failures) printf("  longest call %lu ms, %d whole files read\n", (unsigned long)slowest, whole);
     return failures != 0;
 }

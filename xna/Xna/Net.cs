@@ -156,6 +156,8 @@ namespace Microsoft.Xna.Framework.Net
         internal byte[] SessionKey, Room;          // Room: the room key, or the session's invite secret
         internal NetworkSessionProperties Properties;
         internal List<SignedInGamer> Joining;      // who searched; they are the ones who join
+        internal string Relay;                     // from CellLink: the way to the host through its relay, or null
+        internal bool FromCellLink;                // found on CellLink's server, not on the network; Room is its invite secret
         internal AvailableNetworkSession() { }
         public QualityOfService QualityOfService { get { return Quality; } }
         // Not known before joining: the answer to a search is not encrypted, so it names nobody.
@@ -167,7 +169,12 @@ namespace Microsoft.Xna.Framework.Net
     public sealed class AvailableNetworkSessionCollection : ReadOnlyCollection<AvailableNetworkSession>, IDisposable
     {
         internal AvailableNetworkSessionCollection(List<AvailableNetworkSession> l) : base(l) { }
-        public void Dispose() { }
+        /// <summary>The invite secrets from CellLink are wiped. A join that has begun has its own copy.</summary>
+        public void Dispose()
+        {
+            for (int i = 0; i < Count; i++)
+                if (this[i].FromCellLink) { NetCrypto.Wipe(this[i].Room); this[i].Relay = null; }
+        }
     }
 
     public class NetworkSessionProperties

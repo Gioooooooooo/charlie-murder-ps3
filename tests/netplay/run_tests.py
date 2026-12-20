@@ -50,7 +50,7 @@ def build(work, source, asan):
     for d in ("clothes", "map/data"):
         (out / "game" / d).mkdir(parents=True)      # RulesTests.cs writes a game's files there
     dll = out / "netplay.dll"
-    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetRelay.cs", "NetworkSession.cs", "NetRules.cs", "NetCellLink.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs", HERE / "RulesTests.cs", HERE / "JoinTests.cs", HERE / "RelayTests.cs"]
+    src = [source / n for n in ("Net.cs", "NetCrypto.cs", "NetTransport.cs", "NetRelay.cs", "NetworkSession.cs", "NetRules.cs", "NetCellLink.cs", "GamerServices.cs")] + [HERE / "Simulation.cs", HERE / "Tests.cs", HERE / "RulesTests.cs", HERE / "JoinTests.cs", HERE / "RelayTests.cs", HERE / "QuickMatchTests.cs"]
     must(cil2c_tests.run(["dotnet", str(csc), "-nologo", "-nostdlib", "-noconfig", "-target:exe", "-langversion:12", "-optimize+", "-warn:0",
                           "-runtimemetadataversion:v4.0.30319", f"-r:{corlib}", f"-out:{dll}"] + [str(s) for s in src]), "csc")
     must(cil2c_tests.run(["dotnet", str(cil2c), "-o", str(out / "netplay.c"), "--include", "xna_crypto.h", "--include", "live_udp.h", str(dll), str(corlib)]), "cil2c")
@@ -80,6 +80,9 @@ MUTATIONS = [
     ("NetCellLink.cs", "if (taken[i] == t.Id)", "if (false)", "ticket_repeated"),
     ("NetCellLink.cs", "return any != 0;", "return true;", "ticket_malformed"),
     ("NetworkSession.cs", " || (NetRelay.IsMember(p.Ip) && !hosting.Invited)", "", "ticket_through_a_relay"),
+    ("NetCellLink.cs", "if (answers != id) return null;", "", "quickmatch_celllink_bad_answers"),
+    ("NetCellLink.cs", "if (unused[i] == t.Id)", "if (false)", "quickmatch_celllink_late_ticket"),
+    ("NetCellLink.cs", "if (waiting != null && searchId == 0) Invite();", "if (waiting != null) Invite();", "quickmatch_celllink_invitation_meanwhile"),
 ]
 
 

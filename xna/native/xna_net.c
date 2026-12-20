@@ -43,6 +43,7 @@ static int g_port;
 static uint32_t g_broadcast[MAX_BROADCAST];   /* host byte order */
 static int g_nbroadcast;
 static int g_loss;                            /* testing: percent of sent packets to drop (CM_NET_LOSS, PC) */
+static int g_no_broadcast;                    /* testing: searches reach nobody, as between houses (CM_NET_NO_BROADCAST, PC) */
 
 #if defined(__PPU__)
 /* into cm_log.txt: on a real console nothing else shows why the network is not there */
@@ -151,6 +152,7 @@ int32_t xna_net_open(void)
     find_broadcast_addresses();
 #if !defined(__PPU__)
     if (getenv("CM_NET_LOSS")) g_loss = atoi(getenv("CM_NET_LOSS"));
+    g_no_broadcast = getenv("CM_NET_NO_BROADCAST") != NULL;
 #endif
     return 1;
 }
@@ -245,7 +247,7 @@ void xna_net_send(uint32_t ip, int32_t port, cil_array* data, int32_t len)
 void xna_net_broadcast(cil_array* data, int32_t len)
 {
     int i, p;
-    if (g_sock == NO_SOCK || !data || len <= 0 || len > data->length) return;
+    if (g_sock == NO_SOCK || !data || len <= 0 || len > data->length || g_no_broadcast) return;
     for (i = 0; i < g_nbroadcast; i++)
         for (p = 0; p < NET_PORTS; p++) send_to(g_broadcast[i], NET_PORT + p, CIL_ARRAY_DATA(data), len);
 }

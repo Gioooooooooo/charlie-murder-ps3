@@ -53,6 +53,13 @@ namespace Microsoft.Xna.Framework.Net
         private byte round;
         private readonly long started = Native.Ticks();
         private long lastSent, giveUp;
+        private bool searched;           // on the network
+        // CellLink's server: the sessions of everybody on it (NetCellLink.cs)
+        private readonly NetCellLink cellLink;
+        private readonly ulong askedCellLink;      // 0: not asked
+        private long cellLinkUntil;
+        private bool answered, cellLinkDone;
+        internal int FromCellLink;
 
         internal FindOperation(NetworkSessionProperties search, List<SignedInGamer> gamers, AsyncCallback callback) : base(callback)
         {
@@ -65,6 +72,8 @@ namespace Microsoft.Xna.Framework.Net
             if (!Online) return;
             NetTransport.BeginPoll();
             while (NetTransport.Receive() != null) { }      // whatever arrived while nobody was listening
+            cellLink = NetCellLink.Current;
+            if (cellLink != null && (askedCellLink = cellLink.BeginSearch(gamers.Count)) != 0) cellLinkUntil = started + cellLink.AnswerWait;
         }
 
         protected override bool Step()
@@ -82,21 +91,59 @@ namespace Microsoft.Xna.Framework.Net
                 }
                 catch (Exception) { }
             }
-            if (now > giveUp) return true;
-            if (lastSent == 0 || now - lastSent > RepeatEvery)
+            if (askedCellLink != 0 && !cellLinkDone) AskCellLink(now);
+            if (!searched)
             {
-                // a second round in case a packet was lost, then whatever answered is enough
-                if (Found.Count > 0 && now - started > 2 * RepeatEvery) return true;
-                lastSent = now;
-                sentAt[++round] = now;
-                PacketWriter w = NetTransport.Begin(NetPacketType.Find, id);
-                w.Write(round);
-                search.Write(w);
-                NetCrypto.AddRoomTag(w, room);
-                NetTransport.Broadcast(w);
+                if (now > giveUp) searched = true;
+                else if (lastSent == 0 || now - lastSent > RepeatEvery)
+                {
+                    // a second round in case a packet was lost, then whatever answered is enough
+                    if (Found.Count > 0 && now - started > 2 * RepeatEvery) searched = true;
+                    else
+                    {
+                        lastSent = now;
+                        sentAt[++round] = now;
+                        PacketWriter w = NetTransport.Begin(NetPacketType.Find, id);
+                        w.Write(round);
+                        search.Write(w);
+                        NetCrypto.AddRoomTag(w, room);
+                        NetTransport.Broadcast(w);
+                    }
+                }
             }
-            return false;
+            if (!searched) return false;
+            // CellLink picks among everybody on its server, also the sessions on this network, so it is waited for
+            if (askedCellLink != 0 && !cellLinkDone && now <= cellLinkUntil) return false;
+            if (askedCellLink != 0) cellLink.EndSearch(askedCellLink, answered);
+            return true;
         }
+
+        /// <summary>CellLink answers, and with "joining" it has written a ticket, which comes a moment later.</summary>
+        private void AskCellLink(long now)
+        {
+            if (!answered)
+            {
+                NetFound f = cellLink.TakeAnswer(askedCellLink);
+                if (f == null) return;
+                answered = true;
+                pingOfPick = f.Ping;
+                if (f.Result != "joining") { cellLinkDone = true; return; }
+                cellLinkUntil = now + NetCellLink.TicketWithin;
+            }
+            AvailableNetworkSession s = cellLink.TakeSearchTicket(askedCellLink, gamers);
+            if (s == null) return;
+            cellLinkDone = true;
+            s.Properties = search;
+            // the game takes the session with the shortest time; one on its own network answers in a few ms
+            int ms = pingOfPick > 0 ? Math.Min(pingOfPick, 999) : s.Relay != null ? 150 : 60;
+            s.Quality = new QualityOfService(new TimeSpan(ms * NetTransport.Millisecond));
+            for (int k = 0; k < Found.Count; k++)
+                if (Found[k].SessionId == s.SessionId) { NetCrypto.Wipe(s.Room); return; }      // heard on the network: directly
+            if (Found.Count >= MaxFound) Found.RemoveAt(Found.Count - 1);
+            Found.Add(s);
+            FromCellLink++;
+        }
+        private int pingOfPick;
 
         /// <summary>
         /// Two machines search at the same time: if both gave up, both would host and wait for the other.
@@ -125,7 +172,16 @@ namespace Microsoft.Xna.Framework.Net
             long roundtrip = now - sent;
             if (sent == 0 || !NetCrypto.CheckRoomTag(p, room) || roundtrip > GiveUpAfter) return;
             s.Quality = new QualityOfService(new TimeSpan(roundtrip));
-            for (int i = 0; i < Found.Count; i++) if (Found[i].SessionId == s.SessionId) return;
+            for (int i = 0; i < Found.Count; i++)
+            {
+                if (Found[i].SessionId != s.SessionId) continue;
+                if (!Found[i].FromCellLink) return;
+                // heard on the own network: directly, and with a time that was measured
+                NetCrypto.Wipe(Found[i].Room);
+                Found[i] = s;
+                FromCellLink--;
+                return;
+            }
             Found.Add(s);
         }
     }
@@ -391,12 +447,20 @@ namespace Microsoft.Xna.Framework.Net
             FindOperation op = (FindOperation)result;
             op.Finish();
             if (!op.Online) throw new NetworkNotAvailableException();
-            Native.Log("net: found " + op.Found.Count.ToString() + " session(s)");
+            Native.Log("net: found " + op.Found.Count.ToString() + " session(s), " + op.FromCellLink.ToString() + " of them from CellLink");
             return new AvailableNetworkSessionCollection(op.Found);
         }
 
         public static IAsyncResult BeginJoin(AvailableNetworkSession availableSession, AsyncCallback callback, object asyncState)
-        { return new JoinOperation(availableSession, callback); }
+        {
+            // a session from CellLink's server can be in another house: then it is reached through CellLink's relay
+            if (availableSession != null && availableSession.Relay != null && !NetRelay.Use(availableSession.Relay, availableSession.SessionId))
+            {
+                Native.Log("net: the relay to this session cannot be used");
+                return new JoinOperation(null, callback);
+            }
+            return new JoinOperation(availableSession, callback);
+        }
         public static NetworkSession EndJoin(IAsyncResult result)
         {
             JoinOperation op = (JoinOperation)result;

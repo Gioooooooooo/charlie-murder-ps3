@@ -35,6 +35,9 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_celllink_status")] internal static extern void CellLinkStatus(byte[] text, int length);
         [RuntimeImport("xna_celllink_close")] internal static extern void CellLinkClose(byte[] text, int length);      // the last status: waits until it is written
         [RuntimeImport("xna_celllink_ticket")] internal static extern int CellLinkTicket(byte[] text);      // a ticket's size, 0 = none, or a problem < 0
+        [RuntimeImport("xna_celllink_search")] internal static extern void CellLinkSearch(byte[] text, int length);      // length 0: the search is over
+        [RuntimeImport("xna_celllink_found")] internal static extern int CellLinkFound(byte[] text);      // the answer's size, 0 = none yet
+        [RuntimeImport("xna_celllink_managed")] internal static extern int CellLinkManaged();      // 1 = CellLink knows this console
 
         // ---- device
         [RuntimeImport("xna_gfx_init")] internal static extern int GfxInit(int width, int height, int vsync);

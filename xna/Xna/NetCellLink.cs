@@ -4,6 +4,10 @@
 //   celllink_status.txt   written here: what the player is doing, and on a host what a friend needs to join
 //   celllink_join.txt     read here: a ticket into a friend's session. It becomes XNA's InviteAccepted, and
 //                         the game's own invitation code then calls BeginJoinInvited.
+//   celllink_search.txt   written here while Quick Match searches: CellLink picks an open game on its server
+//   celllink_found.txt    read here: CellLink's answer. With result=joining it has written a ticket, which the
+//                         search takes (no invitation): the game's Quick Match joins that session.
+// CellLink's docs/designs/quick-match.md is the contract for the last two.
 //
 // The files are read and written by a thread of xna/native/xna_celllink.c, because a busy hard disk can
 // take longer than a frame. That thread deletes a ticket before it hands it over, so no ticket can bring
@@ -73,30 +77,30 @@ namespace Microsoft.Xna.Framework.Net
             return t;
         }
 
-        private static int EndOfLine(byte[] d, int start, int length)
+        internal static int EndOfLine(byte[] d, int start, int length)
         {
             int at = Find(d, start, length, '\n');
             return at < 0 ? length : at;
         }
-        private static int Find(byte[] d, int start, int end, char c)
+        internal static int Find(byte[] d, int start, int end, char c)
         {
             for (int i = start; i < end; i++) if (d[i] == c) return i;
             return -1;
         }
-        private static bool Is(byte[] d, int start, int end, string text)
+        internal static bool Is(byte[] d, int start, int end, string text)
         {
             if (end - start != text.Length) return false;
             for (int i = 0; i < text.Length; i++) if (d[start + i] != text[i]) return false;
             return true;
         }
-        private static string Text(byte[] d, int start, int end)
+        internal static string Text(byte[] d, int start, int end)
         {
             char[] s = new char[end - start];
             for (int i = 0; i < s.Length; i++) s[i] = (char)d[start + i];
             return new string(s);
         }
         /// <summary>1 to max of the characters that a player's name can have.</summary>
-        private static bool IsName(byte[] d, int start, int end, int max)
+        internal static bool IsName(byte[] d, int start, int end, int max)
         {
             if (end <= start || end - start > max) return false;
             for (int i = start; i < end; i++)
@@ -109,7 +113,7 @@ namespace Microsoft.Xna.Framework.Net
             if (c >= 'a' && c <= 'f') return c - 'a' + 10;
             return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
         }
-        private static bool Hex(byte[] d, int start, int digits, out ulong v)
+        internal static bool Hex(byte[] d, int start, int digits, out ulong v)
         {
             v = 0;
             for (int i = 0; i < digits; i++)
@@ -134,7 +138,14 @@ namespace Microsoft.Xna.Framework.Net
             }
             return any != 0;
         }
-        private static bool Number(byte[] d, int start, int end, int max, out int v)
+        /// <summary>1 to max decimal digits.</summary>
+        internal static bool Digits(byte[] d, int start, int end, int max)
+        {
+            if (end <= start || end - start > max) return false;
+            for (int i = start; i < end; i++) if (d[i] < '0' || d[i] > '9') return false;
+            return true;
+        }
+        internal static bool Number(byte[] d, int start, int end, int max, out int v)
         {
             v = 0;
             if (end <= start || end - start > 5 || (d[start] == '0' && end - start > 1)) return false;
@@ -164,6 +175,84 @@ namespace Microsoft.Xna.Framework.Net
         {
             NativeCrypto.Wipe(Invite);
             Relay = null;
+        }
+    }
+
+    /// <summary>CellLink's answer to a search. Anybody who can write to the disk can write one: nothing in it is used
+    /// before the whole file has been checked.</summary>
+    internal sealed class NetFound
+    {
+        internal const int MaxSize = 4096;
+        internal string Result;         // games, none, joining or error
+        internal string Message = "";   // for the player; logged
+        internal ulong Ticket;          // with joining: the id of the ticket that CellLink wrote
+        internal int Games;
+        internal int Ping;              // of the first game: milliseconds, 0 if unknown
+        internal string Host;           // of the first game
+
+        /// <summary>Null if the file is not the answer to the search `id`, and then why.</summary>
+        internal static NetFound Read(byte[] d, int length, ulong id, out string problem)
+        {
+            problem = "larger than " + MaxSize.ToString() + " bytes";
+            if (length > MaxSize) return null;
+            problem = "not plain text";
+            for (int i = 0; i < length; i++) if (d[i] != '\n' && (d[i] < ' ' || d[i] > '~')) return null;
+            int end = NetTicket.EndOfLine(d, 0, length);
+            problem = "another first line";
+            if (!NetTicket.Is(d, 0, end, "CELLLINK-FOUND 1")) return null;
+            NetFound f = new NetFound();
+            const int HasId = 1, HasKind = 2, HasResult = 4, HasMessage = 8, HasTicket = 16;
+            int has = 0;
+            ulong answers = 0;
+            for (int start = end + 1; start < length; start = end + 1)
+            {
+                end = NetTicket.EndOfLine(d, start, length);
+                int at = NetTicket.Find(d, start, end, '=');
+                problem = "a line without a name";
+                if (at <= start) return null;
+                int v = at + 1, field = 0;
+                bool good = true;
+                if (NetTicket.Is(d, start, at, "id")) { field = HasId; good = v + 16 == end && NetTicket.Hex(d, v, 16, out answers); }
+                else if (NetTicket.Is(d, start, at, "kind")) { field = HasKind; good = NetTicket.Is(d, v, end, "quick") || NetTicket.Is(d, v, end, "list") || NetTicket.Is(d, v, end, "join"); }
+                else if (NetTicket.Is(d, start, at, "result"))
+                {
+                    field = HasResult;
+                    f.Result = NetTicket.Text(d, v, end);
+                    good = f.Result == "games" || f.Result == "none" || f.Result == "joining" || f.Result == "error";
+                }
+                else if (NetTicket.Is(d, start, at, "message")) { field = HasMessage; good = end - v <= 120; f.Message = NetTicket.Text(d, v, end); }
+                else if (NetTicket.Is(d, start, at, "ticket")) { field = HasTicket; good = v + 16 == end && NetTicket.Hex(d, v, 16, out f.Ticket); }
+                else if (NetTicket.Is(d, start, at, "game")) good = f.Game(d, v, end);
+                problem = (good ? "twice " : "bad ") + NetTicket.Text(d, start, Math.Min(at, start + 16));
+                if (!good || (has & field) != 0) return null;
+                has |= field;
+            }
+            problem = "something is missing";
+            if ((has & (HasId | HasResult)) != (HasId | HasResult)) return null;
+            if (f.Result == "joining" && ((has & HasTicket) == 0 || f.Ticket == 0)) return null;
+            problem = "the answer to another search";
+            if (answers != id) return null;
+            return f;
+        }
+
+        /// <summary>pick,players,max,state,ping,uid,host: only the first game's ping and host are kept.</summary>
+        private bool Game(byte[] d, int start, int end)
+        {
+            int[] at = new int[7];
+            int n = 0;
+            at[n++] = start;
+            for (int i = start; i < end && n < 7; i++) if (d[i] == ',') at[n++] = i + 1;
+            if (n < 7) return false;
+            ulong pick;
+            int players, max, ping = 0;
+            if (at[1] - 1 - at[0] != 8 || !NetTicket.Hex(d, at[0], 8, out pick)) return false;
+            if (!NetTicket.Number(d, at[1], at[2] - 1, 99, out players) || !NetTicket.Number(d, at[2], at[3] - 1, 99, out max)) return false;
+            if (!NetTicket.Is(d, at[3], at[4] - 1, "lobby") && !NetTicket.Is(d, at[3], at[4] - 1, "playing")) return false;
+            if (!NetTicket.Is(d, at[4], at[5] - 1, "-") && (!NetTicket.Number(d, at[4], at[5] - 1, 9999, out ping) || ping == 0)) return false;
+            if (!NetTicket.Digits(d, at[5], at[6] - 1, 20)) return false;
+            if (!NetTicket.IsName(d, at[6], end, 20)) return false;
+            if (Games++ == 0) { Ping = ping; Host = NetTicket.Text(d, at[6], end); }
+            return true;
         }
     }
 
@@ -229,6 +318,20 @@ namespace Microsoft.Xna.Framework.Net
         private int problems;
         private long invitedAt, started, looked, wrote, asked, beat;
 
+        // Quick Match through CellLink's server
+        internal const long AnswerWithin = 7 * NetTransport.Second;      // CellLink reads every 5 s; then the FTP
+        internal const long AnswerWithinWhenSilent = 3 * NetTransport.Second;
+        internal const long TicketWithin = 4 * NetTransport.Second;      // after the answer; the ticket is written first
+        private const long SearchLasts = 20 * NetTransport.Second;      // a search that the game never finished
+        internal const string TitleId = "58410b83";      // the game's on the Xbox
+        private bool silent;            // the last search got no answer in time
+        private ulong searchId, searchTicket;
+        private long searchAt;
+        private NetTicket held;         // a ticket that came during a search: it may be the search's
+        private readonly ulong[] unused = new ulong[4];      // tickets of searches that were not used: they invite nobody
+        private int unusedCount;
+        private byte[] found;
+
         /// <summary>Once in each step of the game. Nothing that goes wrong with the files may end the game.</summary>
         internal void Update()
         {
@@ -243,7 +346,8 @@ namespace Microsoft.Xna.Framework.Net
                     run = NetCrypto.Random(8);
                 }
                 if (asked == 0 || now - asked >= AskEvery) { asked = now; AskForTicket(); }
-                if (waiting != null) Invite();
+                if (searchId != 0 && now - searchAt > SearchLasts) EndSearch(searchId, true);
+                if (waiting != null && searchId == 0) Invite();      // Quick Match first: its answer can name a ticket
                 if (invited != null && now - invitedAt > InvitationLasts) { invited.Wipe(); invited = null; }      // the player said no
                 if (run != null && (looked == 0 || now - looked >= LookEvery)) { looked = now; WriteStatus(now); }
             }
@@ -265,12 +369,30 @@ namespace Microsoft.Xna.Framework.Net
             for (int i = 0; i < Remembered && i < takenCount; i++)
                 if (taken[i] == t.Id) { Native.Log("celllink: ignored a ticket that was used before"); t.Wipe(); return; }
             taken[takenCount++ % Remembered] = t.Id;
+            silent = false;
+            for (int i = 0; i < unused.Length && i < unusedCount; i++)
+                if (unused[i] == t.Id) { Native.Log("celllink: dropped the ticket of an earlier Quick Match"); t.Wipe(); return; }
             NetworkSession live = NetworkSession.Live;
             bool own = live != null && live.Id == t.Session;
             for (int i = 0; i < Remembered && i < hostedCount; i++) own |= hosted[i] == t.Session;
             if (own) { ForThisSession(live, t); return; }
+            if (searchId != 0)
+            {
+                // Quick Match may be waiting for this one: CellLink writes the ticket before its answer
+                if (held != null) Release();
+                held = t;
+                return;
+            }
             if (waiting != null) waiting.Wipe();
             waiting = t;
+        }
+
+        /// <summary>A ticket that was held during a search, but is not the search's: an invitation as usual.</summary>
+        private void Release()
+        {
+            if (waiting != null) waiting.Wipe();
+            waiting = held;
+            held = null;
         }
 
         /// <summary>A ticket of a session that this program is in, or has hosted, joins nothing. The host gets one to open
@@ -308,15 +430,25 @@ namespace Microsoft.Xna.Framework.Net
             NetTicket t = invited;
             invited = null;
             if (t == null) { Native.Log("celllink: no invitation to join"); return null; }
-            if (t.Protocol != NetTransport.Protocol)
-            {
-                Native.Log("celllink: " + t.From + " has another version of the game (" + t.Protocol + ", here " + NetTransport.Protocol + ")");
-                t.Wipe();
-                return null;
-            }
+            AvailableNetworkSession s = SessionOf(t, gamers);
+            if (s == null) return null;
             if (t.Relay != null && !UseRelay(t.Relay, t.Session))
             {
                 Native.Log("celllink: the relay to " + t.From + " cannot be used");
+                t.Wipe();
+                return null;
+            }
+            s.Room = t.Invite;
+            return s;
+        }
+
+        /// <summary>The session of a ticket, or null if it is of another version (and then the ticket is wiped). Room is
+        /// left to the caller.</summary>
+        private static AvailableNetworkSession SessionOf(NetTicket t, List<SignedInGamer> gamers)
+        {
+            if (t.Protocol != NetTransport.Protocol)
+            {
+                Native.Log("celllink: " + t.From + " has another version of the game (" + t.Protocol + ", here " + NetTransport.Protocol + ")");
                 t.Wipe();
                 return null;
             }
@@ -325,11 +457,91 @@ namespace Microsoft.Xna.Framework.Net
             s.Port = t.Port;
             s.SessionId = t.Session;
             s.SessionKey = t.HostKey;
-            s.Room = t.Invite;
             s.Properties = new NetworkSessionProperties();
             s.Joining = gamers;
             return s;
         }
+
+        // ---- Quick Match: CellLink picks an open game on its server
+
+        /// <summary>Asks CellLink for a game, for `players` players of this console; 0 if it is not asked: this console is
+        /// not one of CellLink's, or there are no files. A search that is still going on is forgotten.</summary>
+        internal ulong BeginSearch(int players)
+        {
+            if (closed || !begun || run == null || Native.CellLinkManaged() == 0) return 0;
+            byte[] r = NetCrypto.Random(8);
+            if (r == null) return 0;
+            if (searchId != 0) EndSearch(searchId, true);
+            ulong id = 0;
+            for (int i = 0; i < 8; i++) id = id << 8 | r[i];
+            searchId = id | 1;
+            searchTicket = 0;
+            searchAt = Native.Ticks();
+            NetStatusText t = new NetStatusText();
+            t.Add("CELLLINK-SEARCH 1").End();
+            t.Line("id").Hex((uint)(searchId >> 32)).Hex((uint)searchId).End();
+            t.Line("kind").Add("quick").End();
+            t.Line("max").Add(Math.Max(1, Math.Min(players, 8))).End();
+            t.Line("title").Add(TitleId).End();
+            Native.CellLinkSearch(t.Data, t.Length);
+            return searchId;
+        }
+
+        /// <summary>How long a search waits for CellLink's answer.</summary>
+        internal long AnswerWait { get { return silent ? AnswerWithinWhenSilent : AnswerWithin; } }
+
+        /// <summary>CellLink's answer to the search `id`, once; null while there is none.</summary>
+        internal NetFound TakeAnswer(ulong id)
+        {
+            if (id == 0 || id != searchId || closed) return null;
+            try
+            {
+                if (found == null) found = new byte[NetFound.MaxSize + 1];
+                int size = Native.CellLinkFound(found);
+                if (size <= 0) return null;
+                string problem;
+                NetFound f = NetFound.Read(found, size, id, out problem);
+                NativeCrypto.Wipe(found);
+                if (f == null) { Native.Log("celllink: ignored an answer to a search: " + problem); return null; }
+                silent = false;
+                Native.Log("celllink: Quick Match: " + f.Result + (f.Host != null ? ", " + f.Host : "") + (f.Message != "" ? ": " + f.Message : ""));
+                if (f.Result == "joining") searchTicket = f.Ticket;
+                return f;
+            }
+            catch (Exception e) { if (++problems <= 5) Native.Log("celllink: " + e.Message); return null; }
+        }
+
+        /// <summary>The session of the ticket that CellLink wrote for the search, once it is here; null until then, or if it
+        /// cannot be joined. Its key is the ticket's, and Room the invite secret; Relay is entered by BeginJoin.</summary>
+        internal AvailableNetworkSession TakeSearchTicket(ulong id, List<SignedInGamer> gamers)
+        {
+            if (id == 0 || id != searchId || searchTicket == 0 || held == null || held.Id != searchTicket) return null;
+            NetTicket t = held;
+            held = null;
+            searchTicket = 0;
+            AvailableNetworkSession s = SessionOf(t, gamers);
+            if (s == null) return null;
+            s.Room = t.Invite;
+            s.Relay = t.Relay;
+            s.FromCellLink = true;
+            Native.Log("celllink: Quick Match: the session of " + t.From);
+            return s;
+        }
+
+        /// <summary>The search is over: its file goes. A ticket that CellLink writes for it later invites nobody; others that
+        /// came meanwhile are invitations as usual. Without an answer in time the next search waits less.</summary>
+        internal void EndSearch(ulong id, bool answered)
+        {
+            if (id == 0 || id != searchId) return;
+            searchId = 0;
+            if (searchTicket != 0) unused[unusedCount++ % unused.Length] = searchTicket;
+            searchTicket = 0;
+            if (held != null) Release();
+            if (!answered) silent = true;
+            if (!closed) Native.CellLinkSearch(null, 0);
+        }
+
+        // ---- the status
 
         // ---- the status
 
@@ -376,7 +588,8 @@ namespace Microsoft.Xna.Framework.Net
             closed = true;
             if (waiting != null) waiting.Wipe();
             if (invited != null) invited.Wipe();
-            waiting = invited = null;
+            if (held != null) held.Wipe();
+            waiting = invited = held = null;
             body.Clear();
             written.Clear();
             if (run == null) return;
