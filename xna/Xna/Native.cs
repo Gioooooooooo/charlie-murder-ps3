@@ -24,11 +24,17 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_net_open")] internal static extern int NetOpen();
         [RuntimeImport("xna_net_close")] internal static extern void NetClose();
         [RuntimeImport("xna_net_port")] internal static extern int NetPort();
-        [RuntimeImport("xna_net_random")] internal static extern uint NetRandom();
+        [RuntimeImport("xna_net_random")] internal static extern int NetRandom(byte[] buffer);      // 0 = the system has none
+        [RuntimeImport("xna_net_install_key")] internal static extern int NetInstallKey(byte[] key);
         [RuntimeImport("xna_net_send")] internal static extern void NetSend(uint ip, int port, byte[] data, int length);
         [RuntimeImport("xna_net_broadcast")] internal static extern void NetBroadcast(byte[] data, int length);
         [RuntimeImport("xna_net_receive")] internal static extern int NetReceive(byte[] buffer, out uint ip, out int port);
         [RuntimeImport("xna_net_player_name")] internal static extern string NetPlayerName();
+
+        // ---- the files shared with CellLink (xna_celllink.c): a thread of its own reads and writes them
+        [RuntimeImport("xna_celllink_status")] internal static extern void CellLinkStatus(byte[] text, int length);
+        [RuntimeImport("xna_celllink_close")] internal static extern void CellLinkClose(byte[] text, int length);      // the last status: waits until it is written
+        [RuntimeImport("xna_celllink_ticket")] internal static extern int CellLinkTicket(byte[] text);      // a ticket's size, 0 = none, or a problem < 0
 
         // ---- device
         [RuntimeImport("xna_gfx_init")] internal static extern int GfxInit(int width, int height, int vsync);

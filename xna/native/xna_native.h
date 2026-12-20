@@ -29,6 +29,8 @@
 #include <stdint.h>
 #include "cil_runtime.h"
 #include "cmgfx.h"        /* some imports bind straight to cmgfx_* functions */
+#include "xna_crypto.h"
+#include "xna_celllink.h"
 
 /* platform / loop */
 void xna_platform_init(void);
@@ -79,7 +81,8 @@ void xna_pad_vibrate(int32_t index, float left, float right);
 int32_t xna_net_open(void);
 void xna_net_close(void);
 int32_t xna_net_port(void);
-uint32_t xna_net_random(void);
+int32_t xna_net_random(cil_array* buf);
+int32_t xna_net_install_key(cil_array* key);
 void xna_net_send(uint32_t ip, int32_t port, cil_array* data, int32_t len);
 void xna_net_broadcast(cil_array* data, int32_t len);
 int32_t xna_net_receive(cil_array* buf, uint32_t* ip, int32_t* port);

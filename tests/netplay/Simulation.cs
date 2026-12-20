@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework.GamerServices;
 using Microsoft.Xna.Framework.Net;
+using Cil2C.Runtime;
 
 namespace Microsoft.Xna.Framework
 {
@@ -13,29 +14,75 @@ namespace Microsoft.Xna.Framework
 
     internal static class Native
     {
-        internal static Node Node;      // the machine whose code is running
+        private static Node node;
+        /// <summary>The machine whose code is running. Each has the relay connection that a program has.</summary>
+        internal static Node Node
+        {
+            get { return node; }
+            set
+            {
+                if (node != null) node.Relay = NetRelay.link;
+                node = value;
+                NetRelay.link = node == null ? null : node.Relay;
+            }
+        }
+        // a real socket on 127.0.0.1 for each machine (live_udp.c), for the test with the real relay
+        [RuntimeImport("live_udp_open")] internal static extern int LiveOpen();      // the port, 0 = no
+        [RuntimeImport("live_udp_send")] internal static extern void LiveSend(int from, uint ip, int port, byte[] data, int length);
+        [RuntimeImport("live_udp_receive")] internal static extern int LiveReceive(int at, byte[] buffer, out uint ip, out int port);
+        [RuntimeImport("live_sleep")] internal static extern void LiveSleep(int ms);
         internal static int LogLines;
         internal static bool Verbose;
+        internal static List<string> Kept;      // what was logged, for a test that looks at it
         internal static long Ticks() { return World.Now; }
         internal static void SleepMicroseconds(int us) { World.Now += us * 10L; }
         internal static void Log(string message)
         {
             LogLines++;
+            if (Kept != null) Kept.Add((Node == null ? "" : Node.Name + ": ") + message);
             if (Verbose) Console.WriteLine("    [" + (World.Now / 10000).ToString() + " ms] " + (Node == null ? "" : Node.Name + ": ") + message);
         }
         internal static int NetOpen() { return 1; }
         internal static int NetPort() { return Node.Port; }
-        internal static uint NetRandom() { return (uint)World.SystemRandom.Next(1, int.MaxValue); }
+        internal static int NetRandom(byte[] buffer)
+        {
+            if (World.NoRandom) return 0;
+            if (World.FixedRandom != null) { Array.Copy(World.FixedRandom, buffer, buffer.Length); return 1; }
+            for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)World.SystemRandom.Next(256);
+            return 1;
+        }
+        internal static int NetInstallKey(byte[] key) { Array.Copy(Node.InstallKey, key, 32); return 1; }
+        // one folder for each machine; the thread that a real program has for this is tested by test_celllink.c
+        internal static void CellLinkStatus(byte[] text, int length)
+        {
+            Node.Status = "";
+            for (int i = 0; i < length; i++) Node.Status += (char)text[i];
+            Node.StatusWritten.Add(World.Now);
+        }
+        internal static void CellLinkClose(byte[] text, int length) { CellLinkStatus(text, length); }
+        internal static int CellLinkTicket(byte[] text)
+        {
+            if (Node.Ticket == null) return 0;
+            int n = Math.Min(Node.Ticket.Length, text.Length);
+            for (int i = 0; i < n; i++) text[i] = (byte)Node.Ticket[i];
+            Node.Ticket = null;
+            return n;
+        }
         internal static string NetPlayerName() { return "Player"; }
-        internal static void NetSend(uint ip, int port, byte[] data, int length) { World.Send(Node.Ip, Node.Port, ip, port, data, length); }
+        internal static void NetSend(uint ip, int port, byte[] data, int length) 
+        {
+            if (World.Live) LiveSend(Node.Port, ip, port, data, length);
+            else World.Send(Node.Ip, Node.Port, ip, port, data, length);
+        }
         internal static void NetBroadcast(byte[] data, int length)
         {
-            for (int i = 0; i < World.Nodes.Count; i++) World.Send(Node.Ip, Node.Port, World.Nodes[i].Ip, World.Nodes[i].Port, data, length);
+            for (int i = 0; i < World.Nodes.Count && !World.Live; i++) World.Send(Node.Ip, Node.Port, World.Nodes[i].Ip, World.Nodes[i].Port, data, length);
         }
         internal static int NetReceive(byte[] buffer, out uint ip, out int port)
         {
             ip = 0;
             port = 0;
+            if (World.Live) return LiveReceive(Node.Port, buffer, out ip, out port);
             if (Node.Flood != null)
             {
                 // packets arrive as fast as they are read
@@ -74,6 +121,10 @@ namespace Microsoft.Xna.Framework
         internal static int Loss, Duplicate, MaxDelayMs;      // percent, percent, milliseconds
         internal static int ReceiveBuffer;                    // bytes; a full buffer drops what arrives
         internal static int BytesSent, PacketsSent;
+        internal static bool NoRandom;                         // the system's generator fails
+        internal static byte[] FixedRandom;                    // what the generator gives
+        internal static SimRelay Relay;                        // RelayTests.cs
+        internal static bool Live;                             // real sockets and real time
         internal static Func<Packet, bool> Filter;             // false = drop
 
         internal static void Reset(int seed)
@@ -87,7 +138,13 @@ namespace Microsoft.Xna.Framework
             ReceiveBuffer = 65536;
             BytesSent = PacketsSent = 0;
             Filter = null;
+            NoRandom = Live = false;
+            FixedRandom = null;
+            Relay = null;
             Native.Node = null;
+            NetworkSession.InviteAccepted -= Node.OnInvited;
+            NetworkSession.current = null;
+            NetRules.Enabled = false;      // these machines do not speak the game's language; RulesTests.cs does
         }
 
         internal static void Send(uint fromIp, int fromPort, uint toIp, int toPort, byte[] data, int length)
@@ -114,11 +171,13 @@ namespace Microsoft.Xna.Framework
         internal static void Step()
         {
             Now += Frame;
+            if (Live) Native.LiveSleep(10);
             int kept = 0;
             for (int i = 0; i < Flying.Count; i++)
             {
                 Packet p = Flying[i];
                 if (p.Due > Now) { Flying[kept++] = p; continue; }
+                if (Relay != null && p.ToIp == SimRelay.Ip && p.ToPort == SimRelay.Port) { Relay.Receive(p); continue; }
                 for (int n = 0; n < Nodes.Count; n++)
                 {
                     Node to = Nodes[n];
@@ -161,7 +220,7 @@ namespace Microsoft.Xna.Framework
     /// <summary>One machine. Its steps and delays are those of a game with a Quick Match button.</summary>
     internal sealed class Node
     {
-        internal const int Idle = 0, Finding = 1, Probing = 2, Joining = 3, Hosting = 4, Client = 5, Ended = 6, Failed = 7;
+        internal const int Idle = 0, Finding = 1, Probing = 2, Joining = 3, Hosting = 4, Client = 5, Ended = 6, Failed = 7, JoiningInvited = 8;
         internal readonly string Name;
         internal uint Ip;
         internal int Port = 3174;
@@ -171,10 +230,20 @@ namespace Microsoft.Xna.Framework
         internal int InboxBytes, Overflowed;
         internal byte[] Flood;
         internal int FloodReads;
+        internal readonly byte[] InstallKey = new byte[32];      // on its disk
+        internal NetRelayLink Relay;                             // NetRelay's, while this machine's code runs
+        internal byte[] Room;                                    // the key of a private game
+        internal NetCellLink CellLink;                           // null: without the files
+        internal string Ticket, Status = "";                     // celllink_join.txt and celllink_status.txt
+        internal readonly List<long> StatusWritten = new List<long>();
+        internal int Invited;                                    // InviteAccepted events
+        internal bool Asked, SaysNo;                             // the game's question whether to leave this session
+        private long joinInvitedAt;
 
         internal NetworkSession Session;
         internal int State;
         internal bool Traffic, TrafficReliableOnly;
+        internal bool Late;           // it joined while the others were talking, so their first message is not number 1
         internal int SentReliable, SentUnreliable, Joined, Left, ReliableWhenLastJoined, MaxPayload = 300;
         internal readonly Dictionary<int, Heard> From = new Dictionary<int, Heard>();
         internal string Error = "";
@@ -183,16 +252,18 @@ namespace Microsoft.Xna.Framework
         private readonly int[] table = new int[4];
         internal NetworkSessionEndReason EndReason;
         private IAsyncResult operation;
-        private AvailableNetworkSessionCollection available;
+        internal AvailableNetworkSessionCollection available;
         private long probing;
         private int frame;
         private readonly PacketReader reader = new PacketReader();
         private readonly PacketWriter writer = new PacketWriter();
+        internal Action<Node> Game;        // a test's own game: it reads and sends in every frame
 
         internal Node(string name)
         {
             Name = name;
             Ip = 0x0A000001u + (uint)World.Nodes.Count;
+            for (int i = 0; i < 32; i++) InstallKey[i] = (byte)World.SystemRandom.Next(256);
             World.Nodes.Add(this);
         }
 
@@ -217,8 +288,62 @@ namespace Microsoft.Xna.Framework
         {
             Native.Node = this;
             Leave();
+            NetCrypto.SetRoomKey(Room);
             operation = NetworkSession.BeginFind(NetworkSessionType.PlayerMatch, Gamers(), Properties(), null, null);
             State = Finding;
+            Native.Node = null;
+        }
+        /// <summary>The game has loaded and subscribes. All simulated machines share this one event.</summary>
+        internal static void Listen() { NetworkSession.InviteAccepted += OnInvited; }
+        internal static void OnInvited(object sender, InviteAcceptedEventArgs e)
+        {
+            Native.Node.Invited++;
+            Native.Node.joinInvitedAt = World.Now + 2000 * World.Ms;      // as the game does
+        }
+        private void AnswerInvitation()
+        {
+            joinInvitedAt = 0;
+            if (InSession)
+            {
+                Asked = true;
+                if (SaysNo) return;
+            }
+            Leave();
+            operation = NetworkSession.BeginJoinInvited(Gamers(), null, null);
+            State = JoiningInvited;
+        }
+        /// <summary>The program ends, as Game.Run does it.</summary>
+        internal void Quit()
+        {
+            Leave();
+            Native.Node = this;
+            CellLink.Close();
+            Native.Node = null;
+            Alive = false;
+        }
+        /// <summary>What the game does with a join ticket; `relay` is null or the ticket's value.</summary>
+        internal void JoinTicket(NetHosting host, string relay, bool invited = true)
+        {
+            Native.Node = this;
+            Leave();
+            if (relay != null && !NetRelay.Use(relay, host.Session)) Fail("the relay value is refused");
+            AvailableNetworkSession s = new AvailableNetworkSession();
+            s.Ip = NetRelay.AddressOf(1);
+            s.Port = NetRelay.Port;
+            s.SessionId = host.Session;
+            s.SessionKey = host.SessionKey;
+            s.Room = invited ? host.Invite : NetCrypto.NoKey;
+            s.Properties = Properties();
+            s.Joining = Gamers();
+            operation = NetworkSession.BeginJoin(s, null, null);
+            State = Joining;
+            Native.Node = null;
+        }
+        /// <summary>The host's own ticket: it only enters the room.</summary>
+        internal void EnterRelay(string relay)
+        {
+            Native.Node = this;
+            if (!NetRelay.Use(relay, Session.hosting.Session)) Fail("the relay value is refused");
             Native.Node = null;
         }
         internal void Host()
@@ -226,6 +351,7 @@ namespace Microsoft.Xna.Framework
             Node before = Native.Node;
             Native.Node = this;
             Leave();
+            NetCrypto.SetRoomKey(Room);
             Enter(NetworkSession.EndCreate(NetworkSession.BeginCreate(NetworkSessionType.PlayerMatch, Gamers(), 4, 0, Properties(), null, null)), Hosting);
             Session.AllowJoinInProgress = false;
             Native.Node = before;
@@ -244,6 +370,7 @@ namespace Microsoft.Xna.Framework
         {
             Alive = false;
             Session = null;
+            Relay = null;
             State = Idle;
             Inbox.Clear();
             InboxBytes = 0;
@@ -283,6 +410,13 @@ namespace Microsoft.Xna.Framework
         internal void RunFrame()
         {
             frame++;
+            if (CellLink != null)
+            {
+                NetCellLink.Current = CellLink;
+                NetworkSession.current = Session;
+                CellLink.Update();
+                if (joinInvitedAt != 0 && World.Now >= joinInvitedAt) AnswerInvitation();
+            }
             switch (State)
             {
                 case Finding:
@@ -302,6 +436,11 @@ namespace Microsoft.Xna.Framework
                     try { Enter(NetworkSession.EndJoin(operation), Client); }
                     catch (NetworkException) { State = Failed; }
                     break;
+                case JoiningInvited:
+                    if (!operation.IsCompleted) break;
+                    try { Enter(NetworkSession.EndJoinInvited(operation), Client); }
+                    catch (NetworkException) { State = Failed; }
+                    break;
             }
             if (Session == null || Session.IsDisposed) return;
             try { Session.Update(); }
@@ -312,6 +451,7 @@ namespace Microsoft.Xna.Framework
             try { Receive(); }
             catch (Exception e) { if (NetworkSession.Recover(e)) Recovered++; else Fail("the game ended: " + e.Message); }
             if (Traffic) SendTraffic();
+            if (Game != null) Game(this);
         }
         /// <summary>A message that the game answers with an exception it does not catch.</summary>
         internal void SendBadIndex(int index)
@@ -353,6 +493,7 @@ namespace Microsoft.Xna.Framework
 
         private void Receive()
         {
+            if (Game != null) return;      // it reads for itself
             LocalNetworkGamer me = Session.LocalGamers[0];
             while (me.IsDataAvailable)
             {
@@ -365,6 +506,7 @@ namespace Microsoft.Xna.Framework
                 int number = reader.ReadInt32();
                 if (kind == 1)
                 {
+                    if (Late && h.Reliable == 0) h.Reliable = number - 1;
                     if (number != h.Reliable + 1) Fail("reliable message " + number.ToString() + " of " + sender.Gamertag + " came after " + h.Reliable.ToString());
                     h.Reliable = number;
                     byte[] body = reader.ReadBytes(reader.Length - 5);

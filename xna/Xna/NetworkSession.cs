@@ -1,7 +1,7 @@
 // NetworkSession over UDP on the local network. The host owns the player list; clients only talk to
 // the host, which passes game data on to the other clients. As in XNA, sessions change and raise
 // their events only inside Update(), and the asynchronous calls make progress when IsCompleted is
-// read. Invitations are not supported: joining one fails with NetworkNotAvailableException.
+// read. An invitation is a ticket from CellLink (NetCellLink.cs).
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -47,7 +47,10 @@ namespace Microsoft.Xna.Framework.Net
         internal readonly bool Online;
         private readonly NetworkSessionProperties search;
         private readonly List<SignedInGamer> gamers;
-        private readonly uint id = NetTransport.NewId();
+        private readonly uint id;
+        private readonly byte[] room = NetCrypto.RoomKey();
+        private readonly long[] sentAt = new long[256];      // by round
+        private byte round;
         private readonly long started = Native.Ticks();
         private long lastSent, giveUp;
 
@@ -55,7 +58,9 @@ namespace Microsoft.Xna.Framework.Net
         {
             this.search = search;
             this.gamers = gamers;
-            Online = NetTransport.Open();
+            byte[] random = NetTransport.Open() ? NetCrypto.Random(4) : null;
+            Online = random != null;
+            if (Online) id = NetTransport.ToId(random);
             giveUp = started + GiveUpAfter;
             if (!Online) return;
             NetTransport.BeginPoll();
@@ -83,9 +88,11 @@ namespace Microsoft.Xna.Framework.Net
                 // a second round in case a packet was lost, then whatever answered is enough
                 if (Found.Count > 0 && now - started > 2 * RepeatEvery) return true;
                 lastSent = now;
+                sentAt[++round] = now;
                 PacketWriter w = NetTransport.Begin(NetPacketType.Find, id);
-                w.Write(now);
+                w.Write(round);
                 search.Write(w);
+                NetCrypto.AddRoomTag(w, room);
                 NetTransport.Broadcast(w);
             }
             return false;
@@ -97,9 +104,9 @@ namespace Microsoft.Xna.Framework.Net
         /// </summary>
         private void WaitFor(NetPacket p, long now)
         {
-            p.Reader.ReadInt64();
+            p.Reader.ReadByte();
             NetworkSessionProperties other = NetworkSessionProperties.Read(p.Reader);
-            if (!other.Matches(search) || !search.Matches(other)) return;
+            if (!NetCrypto.CheckRoomTag(p, room) || !other.Matches(search) || !search.Matches(other)) return;
             giveUp = Math.Min(Math.Max(giveUp, now + WaitForOther), started + LongestWait);
         }
 
@@ -109,14 +116,14 @@ namespace Microsoft.Xna.Framework.Net
             AvailableNetworkSession s = new AvailableNetworkSession();
             s.Ip = p.Ip;
             s.Port = p.Port;
-            long sent = p.Reader.ReadInt64();
+            long sent = sentAt[p.Reader.ReadByte()];
             s.SessionId = p.Reader.ReadUInt32();
-            s.Gamers = p.Reader.ReadByte();
-            s.Host = NetworkSession.CheckTag(p.Reader.ReadString());
+            s.SessionKey = p.Reader.ReadBytes(NetCrypto.KeySize);
             s.Properties = NetworkSessionProperties.Read(p.Reader);
+            s.Room = room;
             s.Joining = gamers;
             long roundtrip = now - sent;
-            if (roundtrip < 0 || roundtrip > GiveUpAfter) return;
+            if (sent == 0 || !NetCrypto.CheckRoomTag(p, room) || roundtrip > GiveUpAfter) return;
             s.Quality = new QualityOfService(new TimeSpan(roundtrip));
             for (int i = 0; i < Found.Count; i++) if (Found[i].SessionId == s.SessionId) return;
             Found.Add(s);
@@ -128,48 +135,68 @@ namespace Microsoft.Xna.Framework.Net
         private const long RepeatEvery = 250 * NetTransport.Millisecond, GiveUpAfter = 6 * NetTransport.Second;
         internal NetworkSession Session;      // null once completed: the join failed
         private readonly AvailableNetworkSession target;
-        private readonly uint nonce = NetTransport.NewId();
+        private readonly NetJoining joining;
         private readonly long started = Native.Ticks();
-        private long lastSent;
+        private const long RefusalWait = 600 * NetTransport.Millisecond;
+        private long lastSent, refused;
 
-        internal JoinOperation(AvailableNetworkSession target, AsyncCallback callback) : base(callback) { this.target = target; }
+        /// <summary>Without a target it fails at once.</summary>
+        internal JoinOperation(AvailableNetworkSession target, AsyncCallback callback) : base(callback)
+        {
+            this.target = target;
+            if (target == null || !NetTransport.Open() || (joining = NetJoining.Create(target.SessionId, target.SessionKey, target.Room)) == null) return;
+            PacketWriter w = new PacketWriter();
+            w.Write(NetCrypto.GoneProof(target.SessionId, joining.Token));
+            w.Write((byte)target.Joining.Count);
+            for (int i = 0; i < target.Joining.Count; i++)
+            {
+                w.Write((byte)target.Joining[i].PlayerIndex);
+                w.Write(target.Joining[i].Gamertag);
+            }
+            joining.Write(w.ToArray());
+        }
+
+        private bool Fail()
+        {
+            // the host may only be busy, and would let this machine in later
+            for (int n = 0; n < 3; n++) NetTransport.SendRaw(target.Ip, target.Port, joining.Cancel());
+            joining.Wipe();
+            NetRelay.Stop(target.SessionId);
+            return true;
+        }
 
         protected override bool Step()
         {
-            if (!NetTransport.Open()) return true;
+            if (joining == null) { if (target != null) NetRelay.Stop(target.SessionId); return true; }
             long now = Native.Ticks();
             NetPacket p;
             NetTransport.BeginPoll();
             while ((p = NetTransport.Receive()) != null)
             {
                 if (p.Id != target.SessionId || p.Ip != target.Ip || p.Port != target.Port) continue;
-                if (p.Type != NetPacketType.Accept && p.Type != NetPacketType.Refuse) continue;
-                try
+                if (p.Length < NetHandshake.KeyAt + 16) continue;
+                ulong token = p.Reader.ReadUInt64();
+                if (token != joining.Token)
                 {
-                    if (p.Reader.ReadUInt32() != nonce) continue;
-                    if (p.Type == NetPacketType.Accept) Session = new NetworkSession(target, nonce, p.Reader);
+                    // this program was in the session before it was restarted, and the host does not know yet
+                    if (p.Type == NetPacketType.Data) NetTransport.Reply(p, NetPacketType.Gone, token, NetCrypto.GoneProof(p.Id, token));
+                    continue;
                 }
-                catch (Exception) { continue; }
+                // in an open game anybody on the network can send this, so an Accept counts more
+                if (p.Type == NetPacketType.Refuse && refused == 0 && joining.IsRefusal(p)) refused = now;
+                if (p.Type != NetPacketType.Accept) continue;
+                NetKeys keys = joining.Open(p);
+                if (keys == null) continue;
+                try { Session = new NetworkSession(target, joining.Token, keys, p.Reader); }
+                catch (Exception) { keys.Wipe(); return Fail(); }
+                joining.Wipe();
                 return true;
             }
-            if (now - started > GiveUpAfter)
-            {
-                // the host may only be busy, and would let this machine in later
-                for (int n = 0; n < 3; n++) NetTransport.SendLeave(target.Ip, target.Port, target.SessionId, nonce);
-                return true;
-            }
+            if (now - started > GiveUpAfter || (refused != 0 && now - refused > RefusalWait)) return Fail();
             if (lastSent == 0 || now - lastSent > RepeatEvery)
             {
                 lastSent = now;
-                PacketWriter w = NetTransport.Begin(NetPacketType.Join, target.SessionId);
-                w.Write(nonce);
-                w.Write((byte)target.Joining.Count);
-                for (int i = 0; i < target.Joining.Count; i++)
-                {
-                    w.Write((byte)target.Joining[i].PlayerIndex);
-                    w.Write(target.Joining[i].Gamertag);
-                }
-                NetTransport.Send(target.Ip, target.Port, w);
+                NetTransport.SendRaw(target.Ip, target.Port, joining.Join);
             }
             return false;
         }
@@ -179,9 +206,13 @@ namespace Microsoft.Xna.Framework.Net
     {
         internal const byte HostMachine = 1;
         private const long Timeout = 30 * NetTransport.Second;      // loading a level stops the game loop for seconds
-        private const long NeverHeardTimeout = 8 * NetTransport.Second;      // longer than a JoinOperation lasts
+        private const long NeverHeardTimeout = 3 * NetTransport.Second;      // since its last Join; it answers at once, and repeats the Join until then
+        private const long NeverHeardAtAll = 8 * NetTransport.Second;        // longer than a JoinOperation lasts
+        private const int MaxUnheardPerAddress = 2;
         private const int MaxTag = 20, MaxPlayersPerMachine = 4, MostGamers = 31;      // 31 as in XNA
         private const int MaxJoinsPerSecond = 8;      // a Join is repeated, so one that is ignored only comes later
+        private const int MaxJoinsPerAddress = 2;     // in a second: one player must not keep out all others
+        private const int MaxJoinsPerUpdate = 2;      // a key exchange takes milliseconds on the PS3
         private const int MaxFailures = 10;
         private const long Aftermath = 5 * NetTransport.Second;
 
@@ -212,7 +243,7 @@ namespace Microsoft.Xna.Framework.Net
         private static long waitingSince;
         private readonly List<NetworkGamer> roster = new List<NetworkGamer>();      // all, plus those whose GamerJoined is still to come
         private readonly List<NetworkMachine> machines = new List<NetworkMachine>();
-        private readonly List<NetConnection> connections = new List<NetConnection>();
+        internal readonly List<NetConnection> connections = new List<NetConnection>();
         private readonly Queue<Change> changes = new Queue<Change>();
         private readonly uint id;
         private readonly bool host;
@@ -222,8 +253,26 @@ namespace Microsoft.Xna.Framework.Net
         private NetworkSessionState state = NetworkSessionState.Lobby;
         private byte nextGamer = 1, nextMachine = HostMachine + 1;
         private bool disposed, created;
-        private readonly uint[] goneTokens = new uint[16];      // host: visits that are over
-        private int goneCount, badPackets, joins;
+        internal readonly NetHosting hosting;                   // host: the session's keys
+        // host: Joins that had their answer (nobody can bring a player back with a copy), and those taken back
+        private readonly ulong[] cancelledTokens = new ulong[16];
+        private readonly UsedTokens usedByInvited = new UsedTokens(), usedByAnybody = new UsedTokens();
+        /// <summary>Two of them, so that strangers cannot push out the tokens of invited players with a flood of Joins.</summary>
+        private sealed class UsedTokens
+        {
+            private readonly ulong[] tokens = new ulong[4096];
+            private int count;
+            internal void Add(ulong token) { tokens[count++ % tokens.Length] = token; }
+            internal bool Has(ulong token) { return Contains(tokens, count, token); }
+        }
+        private sealed class Farewell { internal ulong Token; internal byte[] Leave; }
+        private readonly List<Farewell> closed = new List<Farewell>();      // a sealed Leave for each of the last ones
+        private const long WaitForGone = 2 * NetTransport.Second;
+        private int cancelledCount, badPackets, joinsNow;
+        internal int joins;                 // key exchanges in this second, and for whom
+        private readonly uint[] joinsFrom = new uint[MaxJoinsPerSecond];
+        private readonly NetRules rules;
+        private readonly NetBans bans = new NetBans();
         private long joinSecond;
         internal NetworkGamer Reading;      // who sent the message that the game is reading now
         private int failures;               // exceptions of the game that nobody's message explains
@@ -261,15 +310,18 @@ namespace Microsoft.Xna.Framework.Net
             this.properties = properties;
             if (gameThread == null) gameThread = Thread.CurrentThread;
             AllowJoinInProgress = true;
+            rules = new NetRules(host);
+            NetRelay.StopOthers(id);
         }
 
         /// <summary>The program is ending: tell the other machines instead of letting them time out.</summary>
         internal static void LeaveCurrent() { if (current != null) current.Dispose(); }
 
         /// <summary>A new session with this machine as the host.</summary>
-        internal NetworkSession(List<SignedInGamer> gamers, int maxGamers, NetworkSessionProperties properties)
-            : this(true, NetTransport.NewId(), HostMachine, maxGamers, properties)
+        internal NetworkSession(NetHosting hosting, List<SignedInGamer> gamers, int maxGamers, NetworkSessionProperties properties)
+            : this(true, hosting.Session, HostMachine, maxGamers, properties)
         {
+            this.hosting = hosting;
             for (int i = 0; i < gamers.Count; i++)
                 AddToRoster(NewGamerId(), HostMachine, (byte)gamers[i].PlayerIndex, UniqueTag(gamers[i].Gamertag));
             created = true;
@@ -277,19 +329,20 @@ namespace Microsoft.Xna.Framework.Net
             Native.Log("net: hosting session on port " + Native.NetPort().ToString());
         }
 
-        /// <summary>Joined another machine's session: the host's Accept packet, after the nonce.</summary>
-        internal NetworkSession(AvailableNetworkSession target, uint token, PacketReader r)
+        /// <summary>Joined another machine's session: the text of the host's Accept packet.</summary>
+        internal NetworkSession(AvailableNetworkSession target, ulong token, NetKeys keys, PacketReader r)
             : this(false, target.SessionId, r.ReadByte(), r.ReadByte(), target.Properties)
         {
             state = ReadState(r);
-            connections.Add(new NetConnection(target.Ip, target.Port, HostMachine, id, token));
+            connections.Add(new NetConnection(target.Ip, target.Port, HostMachine, id, token, keys, r.ReadBytes(NetCrypto.TagSize)));
             int count = r.ReadByte();
             for (int i = 0; i < count; i++) ReadGamer(r);
             if (maxGamers > MostGamers) throw new NetworkException("Invalid number of players.");
             if (local.Count == 0) throw new NetworkException("The host left this machine out.");
             created = true;
             current = this;
-            Native.Log("net: joined the session of " + target.Host + " as machine " + machineId.ToString());
+            connections[0].Update(Native.Ticks());      // the host keeps the place for a machine that is heard
+            Native.Log("net: joined the session of " + all[0].Gamertag + " as machine " + machineId.ToString());
         }
 
         // ---- creating, finding, joining
@@ -305,7 +358,9 @@ namespace Microsoft.Xna.Framework.Net
         {
             if (type != NetworkSessionType.SystemLink && type != NetworkSessionType.PlayerMatch) return null;
             if (!NetTransport.Open()) return null;
-            return new NetworkSession(gamers, maxGamers, properties ?? new NetworkSessionProperties());
+            NetHosting hosting = NetHosting.Create(NetCrypto.RoomKey());
+            if (hosting == null) return null;
+            return new NetworkSession(hosting, gamers, maxGamers, properties ?? new NetworkSessionProperties());
         }
 
         public static NetworkSession Create(NetworkSessionType sessionType, int maxLocalGamers, int maxGamers)
@@ -350,10 +405,24 @@ namespace Microsoft.Xna.Framework.Net
             return op.Session;
         }
 
-        public static NetworkSession JoinInvited(int maxLocalGamers) { throw new NetworkNotAvailableException(); }
+        /// <summary>False: the game does not listen yet, so an invitation has to wait.</summary>
+        internal static bool AcceptsInvitations { get { return InviteAccepted != null; } }
+        internal static void RaiseInviteAccepted(SignedInGamer gamer) { InviteAccepted(null, new InviteAcceptedEventArgs(gamer, false)); }
+        public static NetworkSession JoinInvited(int maxLocalGamers)
+        {
+            List<SignedInGamer> gamers = new List<SignedInGamer>();
+            for (int i = 0; i < Gamer.SignedInGamers.Count && i < maxLocalGamers; i++) gamers.Add(Gamer.SignedInGamers[i]);
+            return EndJoinInvited(BeginJoinInvited(gamers, null, null));
+        }
+        /// <summary>Joins the session of the last InviteAccepted. The game does not expect an exception here: End throws it.</summary>
         public static IAsyncResult BeginJoinInvited(IEnumerable<SignedInGamer> localGamers, AsyncCallback callback, object asyncState)
-        { return new CreateOperation(null, callback); }
-        public static NetworkSession EndJoinInvited(IAsyncResult result) { throw new NetworkNotAvailableException(); }
+        {
+            AvailableNetworkSession target = NetCellLink.Current.TakeInvited(ToList(localGamers));
+            JoinOperation op = new JoinOperation(target, callback);
+            if (target != null) NetCrypto.Wipe(target.Room);      // the operation has its own copy
+            return op;
+        }
+        public static NetworkSession EndJoinInvited(IAsyncResult result) { return EndJoin(result); }
 
         // ---- the game's side
 
@@ -403,6 +472,7 @@ namespace Microsoft.Xna.Framework.Net
             m[0] = MsgGameData;
             m[1] = from.Id;
             m[2] = to.Id;
+            rules.Sent(from, to.IsHost, payload, Native.Ticks());
             Array.Copy(payload, 0, m, 3, payload.Length);
             if ((options & SendDataOptions.Reliable) != 0) c.SendReliable(m); else c.SendUnreliable(m);
         }
@@ -416,6 +486,7 @@ namespace Microsoft.Xna.Framework.Net
             if (away > NetTransport.Second)
                 for (int i = 0; i < connections.Count; i++) connections[i].LastReceived += away;
             lastUpdate = now;
+            joinsNow = 0;
 
             NetPacket p;
             NetTransport.BeginPoll();
@@ -430,7 +501,14 @@ namespace Microsoft.Xna.Framework.Net
             {
                 NetConnection c = connections[i];
                 c.Update(now);
-                if (!c.Stuck && now - c.LastReceived <= (c.Heard || !host ? Timeout : NeverHeardTimeout)) continue;
+                if (host && rules.NeverPlayed(c.Machine, now))
+                {
+                    Native.Log("net: machine " + c.Machine.ToString() + " takes a place but does not play");
+                    Drop(c);
+                    continue;
+                }
+                bool late = c.Heard || !host ? now - c.LastReceived > Timeout : now - c.LastReceived > NeverHeardTimeout || now - c.Created > NeverHeardAtAll;
+                if (!c.Stuck && !late) continue;
                 Native.Log("net: machine " + c.Machine.ToString() + (c.Stuck ? " acknowledges nothing" : " timed out"));
                 Drop(c);
             }
@@ -442,10 +520,24 @@ namespace Microsoft.Xna.Framework.Net
             if (disposed) return;
             disposed = true;
             for (int i = 0; i < connections.Count; i++) connections[i].SendLeave();
-            connections.Clear();
+            CloseAll();
+            NetRelay.Stop(id);
+            if (hosting != null) hosting.Wipe();
             state = NetworkSessionState.Ended;
             NetTransport.Loss = 0f;
             Native.Log("net: left the session");
+        }
+
+        /// <summary>Who is at the other end, as far as that is known. An account id belongs in here.</summary>
+        private static NetIdentity Who(uint ip, ulong token) { return new NetIdentity(ip, token); }
+
+        /// <summary>The other side went on breaking the game's rules (NetRules): the host removes and bans it, a client leaves.</summary>
+        private void Expel(NetConnection c)
+        {
+            // not c.Ip: that follows the machine's packets, and it could write somebody else's address on them
+            if (host) bans.Add(Who(c.JoinedFrom, c.Token));
+            Native.Log(host ? "net: rules: machine " + c.Machine.ToString() + " REMOVED and banned for this session" : "net: rules: LEAVING, the host breaks the rules");
+            Drop(c);
         }
 
         /// <summary>This side ends the connection.</summary>
@@ -485,6 +577,35 @@ namespace Microsoft.Xna.Framework.Net
             return true;
         }
 
+        // ---- for CellLink's status file
+
+        /// <summary>The session that this program is in now, or null.</summary>
+        internal static NetworkSession Live { get { return current == null || current.disposed || current.state == NetworkSessionState.Ended ? null : current; } }
+        internal uint Id { get { return id; } }
+
+        /// <summary>The lines about this session, as CellLink's contract has them. The invite secret goes nowhere else.</summary>
+        internal void Describe(NetStatusText t)
+        {
+            t.Line("session").Hex(id).End();
+            t.Line("role").Add(host ? "host" : "client").End();
+            t.Line("players").Add(roster.Count).End();
+            t.Line("max").Add(maxGamers).End();
+            if (host)
+            {
+                t.Line("port").Add(Native.NetPort()).End();
+                t.Line("hostkey").Hex(hosting.SessionKey).End();
+                t.Line("invite").Hex(hosting.Invite).End();
+                t.Line("open").Add(CanJoin(1, roster.Count, hosting.Room != NetCrypto.NoKey) ? 1 : 0).End();
+            }
+            for (int i = 0; i < roster.Count && t.HasRoomForPlayer; i++)
+            {
+                // a client knows no address but the host's
+                NetConnection c = ConnectionOf(roster[i].Machine.Id);
+                t.Line("player").Add(roster[i].Gamertag).Add(",");
+                if (c == null) t.Add("-").End(); else t.Address(c.Ip).End();
+            }
+        }
+
         // ---- packets
 
         private void LogBad(string what, Exception e)
@@ -498,102 +619,214 @@ namespace Microsoft.Xna.Framework.Net
             return null;
         }
 
+        private NetConnection ConnectionWith(ulong token)
+        {
+            for (int i = 0; i < connections.Count; i++) if (connections[i].Token == token) return connections[i];
+            return null;
+        }
+
         private void Handle(NetPacket p)
         {
             if (p.Type == NetPacketType.Find) { if (host) AnswerFind(p); return; }
             if (p.Type == NetPacketType.Join) { if (host && p.Id == id) AnswerJoin(p); return; }
-            if (p.Type != NetPacketType.Data && p.Type != NetPacketType.Leave) return;
+            if (p.Type == NetPacketType.Cancel) { if (host && p.Id == id) CancelJoin(p); return; }
+            if (p.Type != NetPacketType.Data && p.Type != NetPacketType.Leave && p.Type != NetPacketType.Gone) return;
 
-            uint token = p.Reader.ReadUInt32();
-            NetConnection c = p.Id == id ? ConnectionAt(p.Ip, p.Port) : null;
-            if (c == null || c.Token != token)
+            ulong token = p.Reader.ReadUInt64();
+            NetConnection c = p.Id == id ? ConnectionWith(token) : null;
+            if (c == null) { if (p.Type == NetPacketType.Data) AnswerStranger(p, token); return; }
+            // nothing may change before this: anybody can have sent the packet
+            if (p.Type == NetPacketType.Gone)
             {
-                if (p.Type == NetPacketType.Data) NetTransport.SendLeave(p.Ip, p.Port, p.Id, token);
-                else if (p.Id == id) Forget(token);      // its Join may still be on the way
-                return;
+                if (p.Length != NetHandshake.KeyAt + 16 || NativeCrypto.Equal16(p.Data, NetHandshake.KeyAt, c.GoneProof, 0) == 0) return;
             }
-            if (p.Type == NetPacketType.Leave)
+            else if (!c.Open(p)) return;
+            if (p.Type != NetPacketType.Data)
             {
                 if (host) RemoveMachine(c); else End(NetworkSessionEndReason.HostEndedSession);
                 return;
             }
             c.Receive(p);
             NetMessage m;
-            while ((m = c.NextMessage()) != null)
+            while (connections.Contains(c) && (m = c.NextMessage()) != null)
             {
                 try { HandleMessage(c, m); } catch (Exception e) { LogBad("message", e); }
             }
         }
 
-        private bool CanJoin(int count, int present)
+        /// <summary>Private slots are for invited players: they know the room key or this session's invite secret.</summary>
+        private int SlotsFor(bool invited) { return invited ? maxGamers : maxGamers - PrivateGamerSlots; }
+        private bool CanJoin(int count, int present, bool invited)
         {
-            return state != NetworkSessionState.Ended && present + count <= maxGamers && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
+            return state != NetworkSessionState.Ended && present + count <= SlotsFor(invited) && (state == NetworkSessionState.Lobby || AllowJoinInProgress);
         }
 
-        private void Forget(uint token) { goneTokens[goneCount++ % goneTokens.Length] = token; }
-        private bool IsGone(uint token)
+        private static bool Contains(ulong[] tokens, int count, ulong token)
         {
-            for (int i = 0; i < goneTokens.Length && i < goneCount; i++) if (goneTokens[i] == token) return true;
+            for (int i = 0; i < tokens.Length && i < count; i++) if (tokens[i] == token) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Data from a machine that is not connected, so that nobody stays in a session that is gone. One
+        /// that was here gets its Leave again. Of other sessions this program knows nothing any more.
+        /// </summary>
+        private void AnswerStranger(NetPacket p, ulong token)
+        {
+            if (p.Length < NetConnection.ClearSize + NetCrypto.TagSize) return;      // no answer is longer than its question
+            // A host must not say Gone for its own session: a token can be seen before its Join is here.
+            if (p.Id != id || !host) { NetTransport.Reply(p, NetPacketType.Gone, token, NetCrypto.GoneProof(p.Id, token)); return; }
+            for (int i = 0; i < closed.Count; i++) if (closed[i].Token == token) NetTransport.Reply(p, closed[i].Leave);
+        }
+
+        private void Close(NetConnection c)
+        {
+            Farewell f = new Farewell();
+            f.Token = c.Token;
+            f.Leave = c.Close();
+            if (f.Leave != null) closed.Add(f);
+            if (closed.Count > 16) closed.RemoveAt(0);
+        }
+        private void CloseAll()
+        {
+            for (int i = 0; i < connections.Count; i++) Close(connections[i]);
+            connections.Clear();
         }
 
         private void AnswerFind(NetPacket p)
         {
-            long sent = p.Reader.ReadInt64();
+            // Friends behind a relay have a ticket. The answer holds what one needs to join, and neither the relay
+            // nor a member without a ticket may learn that.
+            if (NetRelay.IsMember(p.Ip)) return;
+            byte round = p.Reader.ReadByte();
+            NetworkSessionProperties search = NetworkSessionProperties.Read(p.Reader);
+            if (!properties.Matches(search) || !NetCrypto.CheckRoomTag(p, hosting.Room)) return;
             // players of a program that was restarted there do not keep it out of a full session
-            int present = roster.Count;
-            NetConnection old = ConnectionAt(p.Ip, p.Port);
-            for (int i = 0; old != null && i < roster.Count; i++) if (roster[i].Machine.Id == old.Machine) present--;
-            if (!properties.Matches(NetworkSessionProperties.Read(p.Reader)) || !CanJoin(1, present)) return;
+            int present = PresentWithout(ConnectionAt(p.Ip, p.Port));
             // a private game is one whose free slots are all reserved for invited players
-            if (present >= maxGamers - PrivateGamerSlots) return;
+            if (!CanJoin(1, present, hosting.Room != NetCrypto.NoKey) || bans.Contains(Who(p.Ip, 0))) return;
             PacketWriter w = NetTransport.Begin(NetPacketType.Found, p.Id);
-            w.Write(sent);
+            w.Write(round);
             w.Write(id);
-            w.Write((byte)roster.Count);
-            w.Write(roster[0].Gamertag);
+            w.Write(hosting.SessionKey);
             properties.Write(w);
-            NetTransport.Send(p.Ip, p.Port, w);
+            NetCrypto.AddRoomTag(w, hosting.Room);
+            NetTransport.Reply(p, w.ToArray());
+        }
+        private int PresentWithout(NetConnection c)
+        {
+            int present = roster.Count;
+            for (int i = 0; c != null && i < roster.Count; i++) if (roster[i].Machine.Id == c.Machine) present--;
+            return present;
+        }
+
+        /// <summary>The player gave up. Only who made the Join knows the secret that its token was made from.</summary>
+        private void CancelJoin(NetPacket p)
+        {
+            if (!hosting.IsCancel(p)) return;
+            ulong token = p.Reader.ReadUInt64();
+            NetConnection c = ConnectionWith(token);
+            if (c != null) RemoveMachine(c);
+            else cancelledTokens[cancelledCount++ % cancelledTokens.Length] = token;      // its Join may still be on the way
         }
 
         private void AnswerJoin(NetPacket p)
         {
-            uint nonce = p.Reader.ReadUInt32();
+            // cheap checks first: a key exchange is only done for a Join that can succeed
+            if (p.Length != NetHandshake.JoinSize) return;
+            ulong token = p.Reader.ReadUInt64();
+            // who knows neither the room key nor the invite secret gets the same answer as when the session is full
+            // behind a relay only an invitation counts: an open game's public key is no secret
+            if (!hosting.IsProven(p) || (NetRelay.IsMember(p.Ip) && !hosting.Invited)) { NetTransport.Reply(p, NetPacketType.Refuse, token, hosting.Refusal(p)); return; }
+            NetConnection same = ConnectionWith(token);
+            if (same != null)
+            {
+                // The Accept was lost, or a copy of the Join was faster than the Join. It gets the same Accept,
+                // which only the player can read; see NetConnection.Open.
+                if (same.Join == null || !IsCopy(p, same.Join)) return;
+                if (!same.Heard) same.LastReceived = Native.Ticks();
+                NetTransport.Reply(p, same.Accepted);
+                return;
+            }
             NetConnection old = ConnectionAt(p.Ip, p.Port);
-            if (old != null && old.Token == nonce) { NetTransport.SendRaw(p.Ip, p.Port, old.Accepted); return; }
-            if (IsGone(nonce)) return;      // a copy that took longer than the player's whole visit
+            if (Contains(cancelledTokens, cancelledCount, token)) return;      // a copy that came late
+            UsedTokens usedTokens = hosting.Invited ? usedByInvited : usedByAnybody;
+            bool used = usedTokens.Has(token);
+            if (used || !CanJoin(1, PresentWithout(old), hosting.Invited) || bans.Contains(Who(p.Ip, token)))
+            {
+                if (!used) usedTokens.Add(token);
+                NetTransport.Reply(p, NetPacketType.Refuse, token, hosting.Refusal(p));
+                return;
+            }
             long now = Native.Ticks();
+            // A player is at this address. If the program there was restarted, it answers the old connection's
+            // next packet with Gone, and then its place is free. Anybody can write this address on a packet, so
+            // the Join itself removes nobody, and the player there does not keep out others for long.
+            if (old != null)
+            {
+                if (old.Contested == 0 || now - old.Contested > 5 * WaitForGone) old.Contested = now;
+                if (now - old.Contested < WaitForGone || !CanJoin(1, roster.Count, hosting.Invited)) return;
+            }
+            int unheard = 0;
+            for (int i = 0; i < connections.Count; i++) if (!connections[i].Heard && connections[i].JoinedFrom == p.Ip) unheard++;
+            if (unheard >= MaxUnheardPerAddress) return;      // its Join is repeated
             if (now - joinSecond > NetTransport.Second) { joinSecond = now; joins = 0; }
-            if (++joins > MaxJoinsPerSecond) return;
+            if (joins >= MaxJoinsPerSecond || joinsNow >= MaxJoinsPerUpdate) return;      // it will be repeated
+            int already = 0;
+            for (int i = 0; i < joins; i++) if (joinsFrom[i] == p.Ip) already++;
+            if (already >= MaxJoinsPerAddress) return;
+            joinsFrom[joins++] = p.Ip;
+            joinsNow++;
+            byte[] join = hosting.Open(p);
+            if (join == null) return;
+            usedTokens.Add(token);
+            try { Admit(p, token, join, now); }
+            finally { hosting.WipeJoin(); }
+        }
+
+        private static bool IsCopy(NetPacket p, byte[] join)
+        {
+            for (int i = 0; i < join.Length; i++) if (p.Data[i] != join[i]) return false;
+            return true;
+        }
+
+        private void Admit(NetPacket p, ulong token, byte[] join, long now)
+        {
+            byte[] goneProof = p.Reader.ReadBytes(NetCrypto.TagSize);
             int count = p.Reader.ReadByte();
             if (count < 1 || count > MaxPlayersPerMachine) throw new NetworkException("Invalid number of players.");
             byte[] players = new byte[count];
             string[] tags = new string[count];
             for (int i = 0; i < count; i++) { players[i] = p.Reader.ReadByte(); tags[i] = CheckTag(p.Reader.ReadString()); }
-            if (old != null) RemoveMachine(old);      // the program there was restarted
-            if (!CanJoin(count, roster.Count))
+            byte[] myProof = NetCrypto.GoneProof(id, token);
+            byte[] secret = NetCrypto.Random(NetCrypto.KeySize);
+            if (myProof == null || secret == null || !CanJoin(count, roster.Count, hosting.Invited))
             {
-                PacketWriter no = NetTransport.Begin(NetPacketType.Refuse, id);
-                no.Write(nonce);
-                NetTransport.Send(p.Ip, p.Port, no);
+                Array.Copy(join, p.Data, join.Length);      // as it came: the proof is made over that
+                NetTransport.Reply(p, NetPacketType.Refuse, token, hosting.Refusal(p));
                 return;
             }
 
             byte machine = NewMachineId();
-            for (int i = 0; i < count; i++)
-                TellOthers(GamerMessage(AddToRoster(NewGamerId(), machine, players[i], UniqueTag(tags[i]))));
-
-            PacketWriter w = NetTransport.Begin(NetPacketType.Accept, id);
-            w.Write(nonce);
+            int first = roster.Count;
+            for (int i = 0; i < count; i++) AddToRoster(NewGamerId(), machine, players[i], UniqueTag(tags[i]));
+            PacketWriter w = new PacketWriter();
             w.Write(machine);
             w.Write((byte)maxGamers);
             w.Write((byte)state);
+            w.Write(myProof);
             w.Write((byte)roster.Count);
             for (int i = 0; i < roster.Count; i++) WriteGamer(w, roster[i]);
-            NetConnection c = new NetConnection(p.Ip, p.Port, machine, id, nonce);
-            c.Accepted = w.ToArray();
+            byte[] accept;
+            NetKeys keys = hosting.Accept(join, w.ToArray(), secret, out accept);
+            NetConnection c = new NetConnection(p.Ip, p.Port, machine, id, token, keys, goneProof);
+            c.Accepted = accept;
+            c.Join = join;
+            c.Invited = hosting.Invited;
+            for (int i = first; i < roster.Count; i++) TellOthers(GamerMessage(roster[i]));
             connections.Add(c);
-            NetTransport.SendRaw(p.Ip, p.Port, c.Accepted);
+            rules.NewMachine(machine, now);
+            NetTransport.SendRaw(p.Ip, p.Port, accept);
             Native.Log("net: " + roster[roster.Count - 1].Gamertag + " joined as machine " + machine.ToString());
         }
 
@@ -611,8 +844,9 @@ namespace Microsoft.Xna.Framework.Net
                 if (data[0] != MsgAddGamer) return;
                 byte player = r.ReadByte();
                 string tag = CheckTag(r.ReadString());
+                if (player >= MaxPlayersPerMachine) return;
                 for (int i = 0; i < roster.Count; i++) if (roster[i].Machine.Id == c.Machine && roster[i].Player == player) return;
-                if (roster.Count < maxGamers) TellOthers(GamerMessage(AddToRoster(NewGamerId(), c.Machine, player, UniqueTag(tag))));
+                if (roster.Count < SlotsFor(c.Invited)) TellOthers(GamerMessage(AddToRoster(NewGamerId(), c.Machine, player, UniqueTag(tag))));
                 return;
             }
             if (data[0] == MsgJoined) ReadGamer(r);
@@ -626,17 +860,28 @@ namespace Microsoft.Xna.Framework.Net
             if (data.Length < 3) return;
             NetworkGamer from = InRoster(data[1]), to = InRoster(data[2]);
             if (from == null || to == null) return;
-            if (host && from.Machine.Id != c.Machine) return;
-            LocalNetworkGamer l = to as LocalNetworkGamer;
-            if (l != null)
+            long now = Native.Ticks();
+            if (host ? from.Machine.Id != c.Machine : from.Machine.Id == machineId)
             {
-                byte[] payload = new byte[data.Length - 3];
-                Array.Copy(data, 3, payload, 0, payload.Length);
-                l.Deliver(payload, from);
+                rules.PretendsToBeAnother(c.Machine, now);
+                if (rules.Guilty(c.Machine)) Expel(c);
                 return;
             }
+            byte[] payload = new byte[data.Length - 3];
+            Array.Copy(data, 3, payload, 0, payload.Length);
+            byte[] allowed = rules.Check(from, to.IsHost, payload, now);
+            if (rules.Guilty(c.Machine)) { Expel(c); return; }
+            if (allowed == null) return;
+            LocalNetworkGamer l = to as LocalNetworkGamer;
+            if (l != null) { l.Deliver(allowed, from); return; }
             NetConnection next = host ? ConnectionOf(to.Machine.Id) : null;
             if (next == null || next == c) return;
+            if (allowed != payload)
+            {
+                data = new byte[allowed.Length + 3];
+                Array.Copy(m.Data, data, 3);
+                Array.Copy(allowed, 0, data, 3, allowed.Length);
+            }
             if (m.Reliable) next.SendReliable(data); else next.SendUnreliable(data);
         }
 
@@ -709,6 +954,7 @@ namespace Microsoft.Xna.Framework.Net
             }
             else g = new NetworkGamer(tag, gamer, m);
             g.Player = player;
+            rules.NewPlayer(gamer);
             roster.Add(g);
             if (created) AddChange(ChangeKind.Joined, g); else Announce(g);
             return g;
@@ -754,7 +1000,7 @@ namespace Microsoft.Xna.Framework.Net
         private void RemoveMachine(NetConnection c)
         {
             connections.Remove(c);
-            Forget(c.Token);
+            Close(c);
             for (int i = roster.Count - 1; i >= 0; i--)
             {
                 NetworkGamer g = roster[i];
@@ -779,7 +1025,7 @@ namespace Microsoft.Xna.Framework.Net
         /// <summary>A client lost its host.</summary>
         private void End(NetworkSessionEndReason reason)
         {
-            connections.Clear();
+            CloseAll();
             state = NetworkSessionState.Ended;
             AddChange(ChangeKind.SessionEnded, null).Reason = reason;
         }

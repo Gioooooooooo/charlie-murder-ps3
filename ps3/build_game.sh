@@ -5,7 +5,7 @@
 #
 # Lays out a build tree on the Linux filesystem (WSL1 is slow on /mnt/c): the generated game C
 # (cil2c --split: game.h, game_data.c, game_NN.c),
-# runtime/, xna/native/xna_native.[ch], xna/native/rsx (cmgfx + shaders) and ps3/charlie, then
+# runtime/, xna/native/*.[ch], xna/native/monocypher, xna/native/rsx (cmgfx + shaders) and ps3/charlie, then
 # runs ps3/charlie/Makefile there and copies the results to <output dir>:
 #   charlie.elf        stripped + sprxlinker'd, bootable
 #   charlie.debug.elf  with symbols, for ppu-addr2line
@@ -37,6 +37,7 @@ mkdir -p "$WORK/runtime/platform"
 for f in "$REPO"/runtime/*.c "$REPO"/runtime/*.h; do sync_file "$f" "$WORK/runtime/$(basename "$f")"; done
 for f in "$REPO"/runtime/platform/*; do sync_file "$f" "$WORK/runtime/platform/$(basename "$f")"; done
 for f in "$REPO"/xna/native/xna_native.c "$REPO"/xna/native/xna_native.h "$REPO"/xna/native/xna_net.c \
+         "$REPO"/xna/native/xna_crypto.c "$REPO"/xna/native/xna_crypto.h "$REPO"/xna/native/xna_celllink.c "$REPO"/xna/native/xna_celllink.h "$REPO"/xna/native/monocypher/monocypher.c "$REPO"/xna/native/monocypher/monocypher.h \
          "$REPO"/xna/native/xbox_pad.c "$REPO"/xna/native/xbox_pad.h; do sync_file "$f" "$WORK/xna/$(basename "$f")"; done
 for f in "$REPO"/xna/native/rsx/*.c "$REPO"/xna/native/rsx/*.h; do sync_file "$f" "$WORK/cmgfx/$(basename "$f")"; done
 for f in "$REPO"/xna/native/rsx/shaders/*; do sync_file "$f" "$WORK/cmgfx/shaders/$(basename "$f")"; done
