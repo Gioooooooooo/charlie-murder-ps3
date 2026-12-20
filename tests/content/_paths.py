@@ -15,8 +15,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
-CONTENT = os.environ.get("CM360_CONTENT", r"C:\Users\gio\Documents\cm360-work\game\Content")
-ORACLE = os.environ.get("CM360_ORACLE", r"C:\Users\gio\Documents\charlie-murder-research\assets\xnb")
+CONTENT = os.environ.get("CM360_CONTENT", os.path.expanduser(r"~\Documents\cm360-work\game\Content"))
+ORACLE = os.environ.get("CM360_ORACLE", os.path.expanduser(r"~\Documents\charlie-murder-research\assets\xnb"))
 FULL = os.environ.get("CM360_FULL") == "1"
 
 

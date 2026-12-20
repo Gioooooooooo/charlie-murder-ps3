@@ -185,7 +185,7 @@ Found by compiling and running the real game (the 38 differential tests still pa
 ### PC (MSVC `/O2`, OpenGL 4.6 on Intel Iris Xe)
 
 ```
-xna: title folder "C:\Users\gio\Documents\cm360-work\boot\title/"
+xna: title folder "<work>\boot\title/"
 xna: automation: 2 screenshot frames, exit at 2400, 6 input ranges
 cmgfx-pc: OpenGL 4.6.0 - Build 32.0.101.7085, Intel(R) Iris(R) Xe Graphics
 cmgfx-pc: init: window 1280x720, back buffer 1280x720 (framebuffer object)

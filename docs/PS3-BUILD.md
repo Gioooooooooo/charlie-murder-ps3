@@ -191,12 +191,12 @@ As logged by the RPCS3 run (1280x720):
 
 ## Running in RPCS3
 
-RPCS3 is in `C:\Users\gio\Desktop\rpcs3` (v0.0.42-19984). Changes made to it:
+RPCS3 is in `<rpcs3>` (v0.0.42-19984). Changes made to it:
 
 * **Firmware installed** (it had none, and RPCS3 refused to boot with "Firmware is missing").
   The official PS3 system software 4.93 was downloaded from Sony's update server
   (`ps3-updatelist.txt` -> `PS3UPDAT.PUP`, MD5 `a2b60b6ac1d2e49e230144345616927c`, kept in
-  `C:\Users\gio\Documents\cm360-work\ps3fw\`) and installed with
+  `<work>\ps3fw\`) and installed with
   `rpcs3.exe --installfw <PUP>`, which filled `dev_flash`.
 * No change to `config\config.yml`. Test boots use a **per-boot override**,
   `ps3/rpcs3-homebrew.yml`, passed with `--config`:
@@ -209,14 +209,14 @@ RPCS3 is in `C:\Users\gio\Desktop\rpcs3` (v0.0.42-19984). Changes made to it:
   * `Log: sys_tty: Trace`: copies every TTY line into `RPCS3.log`.
 
 ```powershell
-C:\Users\gio\Desktop\rpcs3\rpcs3.exe --no-gui --config <repo>\ps3\rpcs3-homebrew.yml <repo>\ps3\build\hello_rsx\hello_rsx.elf
+<rpcs3>\rpcs3.exe --no-gui --config <repo>\ps3\rpcs3-homebrew.yml <repo>\ps3\build\hello_rsx\hello_rsx.elf
 ```
 
 TTY output is in `log\TTY.log`, the emulator log in `log\RPCS3.log`. The game window opens
 full screen; with no pad configured RPCS3 maps the keyboard to pad 1 (X = CROSS,
 C = CIRCLE, Enter = START). When the program returns, RPCS3 exits.
 
-Result of the run (proof files in `C:\Users\gio\Documents\cm360-work\proof\`):
+Result of the run (proof files in `<work>\proof\`):
 
 ```
 hello_rsx: rsxInit(cb=0x100000, io=0x2000000, host=0x40100000) -> 0, context=0x2c0ccc

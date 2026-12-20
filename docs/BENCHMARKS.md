@@ -136,41 +136,41 @@ Raw samples: [`benchmarks/fps_samples.csv`](benchmarks/fps_samples.csv) (frame, 
 
 #### Temperatures
 
-RPCS3 v0.0.42-19984's performance overlay has no temperature readout, so there are none in
-the screenshots. Windows exposes one ACPI thermal zone on this laptop; it read 81 °C for the
+RPCS3 v0.0.42-19984's performance overlay has no temperature readout, so the captures had none. Windows exposes one ACPI thermal zone on this laptop; it read 81 °C for the
 whole session without changing, so it does not track load and is not reported as a
 measurement. The GPU is integrated and exposes no separate sensor to Windows. A tool with
 direct sensor access (HWiNFO, for example) would be needed for real package temperatures.
 
 ### Screenshots
 
-All are RPCS3 window captures during the runs above, with the overlay at the top left: FPS
+The runs above were captured from the RPCS3 window with the overlay at the top left (the images
+are not kept in the repo, since they show the game): FPS
 and frame time, host CPU load per emulator thread group (PPU, SPU, RSX), guest RSX load, and
 the frame rate and frame time graphs with their 1 % low, average, minimum and maximum.
 
 #### Title screen (frame 1,170)
 
-![Title screen with the RPCS3 performance overlay, 60 fps](benchmarks/01-title-screen.png)
+Title screen with the RPCS3 performance overlay, 60 fps.
 
 #### Main menu (frame 1,260)
 
-![Main menu: Local Game, Xbox LIVE Match, Achievements, 60 fps](benchmarks/02-main-menu.png)
+Main menu: Local Game, Xbox LIVE Match, Achievements, 60 fps.
 
 #### Character select (frame 1,680)
 
-![Character select with Charlie joined, 60 fps](benchmarks/03-character-select.png)
+Character select with Charlie joined, 60 fps.
 
 #### Opening level in hell (frame 2,863)
 
-![Opening level with the controls sign and the first enemy, 59.95 fps](benchmarks/04-hell-tutorial.png)
+Opening level with the controls sign and the first enemy, 59.95 fps.
 
 #### Street, after the opening cutscene (frame 4,833)
 
-![Street scene with the band and several characters on screen, 60 fps, 1 % low 45.9 fps](benchmarks/05-street-crowd.png)
+Street scene with the band and several characters on screen, 60 fps, 1 % low 45.9 fps.
 
 #### First street level, the heaviest scene measured (frame 8,413)
 
-![Street fight with zombies, 56.2 fps, frame time spikes to 56 ms in the graph](benchmarks/06-street-frame-drop.png)
+Street fight with zombies, 56.2 fps, frame time spikes to 56 ms in the graph.
 
 ### Caveats
 

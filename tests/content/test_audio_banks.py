@@ -19,7 +19,7 @@ from _paths import needs_content, CONTENT
 from content import xact, audio_banks
 
 FFMPEG = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
-AUDIO_OUT = os.environ.get("CM360_AUDIO_OUT", r"C:\Users\gio\Documents\cm360-work\content-out\ps3\sfx")
+AUDIO_OUT = os.environ.get("CM360_AUDIO_OUT", os.path.expanduser(r"~\Documents\cm360-work\content-out\ps3\sfx"))
 BANKS = ("fx", "music", "track", "vox")
 
 
