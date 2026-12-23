@@ -1,5 +1,6 @@
 // test_start.js: web/start.js with a made-up browser around it and a made-up thread in the place of the game's, so it needs no game files. It has what
 // the website relies on: one last report, after the last save; the name, the saves and the shared memory of a player who is signed in; and what is pressed.
+// And web/files.js's way into the player's folder.
 'use strict';
 const test = require('node:test'), assert = require('node:assert'), fs = require('fs'), path = require('path');
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'start.js'), 'utf8'), KEY = '/save/7/cm/net_install.bin', GAME = '/save/7/cm/Game_Data/game.sav';
@@ -9,8 +10,8 @@ const until = async test => { for (const end = performance.now() + 20000; !test(
 
 /** Account 7 starts the game, as far as `ready`. stored: { name: bytes } of everybody; taken: another tab has the saves; unreadable: the browser can't
     read them; full: there is no room for a save; late: another tab gives the saves back when this promise says so; refused: { worker, worklet }, how
-    often the website turns that script away. */
-async function start({ ready = 'given', stored = {}, names = null, taken = false, unreadable = false, full = false, late = null, pads = [], focus = true, refused = {} } = {}) {
+    often the website turns that script away; broken: an error in place of the canvas's picture. */
+async function start({ ready = 'given', stored = {}, names = null, taken = false, unreadable = false, full = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
   const files = new Map(Object.entries(stored)), events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, worklet: 0 };
   const g = { files, events, reports, limits, asked, full, failures: 0, waits: false, lock: null, get open() { return connections.size; }, worker: null, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
   const here = script => ++asked[script] > (refused[script] || 0), failed = new Set();        // failed: sound scripts that a browser doesn't ask for again
@@ -46,7 +47,7 @@ async function start({ ready = 'given', stored = {}, names = null, taken = false
     setInterval: (f, ms) => setInterval(f, ms).unref(), setTimeout: (f, ms) => { if (ms === 2000) setTimeout(f); else limits.push({ f, ms }); },      // the end of a longer wait is the test's to choose
   };
   new Function(...Object.keys(browser), SOURCE)(...Object.values(browser));
-  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen: () => ({}) }, module: {}, manifest: { files: [] }, source: {}, names, account: 7, volume: 1, files: {},
+  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen() { if (broken) throw broken; return {}; } }, module: {}, manifest: { files: [] }, source: {}, names, account: 7, volume: 1, files: {},
     report: (type, fields) => reports.push({ type, ...fields, stored: files.size }) });
   await until(() => g[ready] || reports.some(r => r.type === 'error'));
   return g;
@@ -156,7 +157,15 @@ test('a script that the website turns away is asked for once more', async () => 
   assert.deepEqual([quiet.asked.worklet, quiet.reports.map(r => r.text)], [2, ['The game has no sound. Leave it and start it again.']]);
   quiet.say({ type: 'ended' });
   const none = await start({ refused: { worker: 2 } });
-  assert.deepEqual([none.asked.worker, none.given, none.reports.map(r => r.type + ' ' + r.code)], [2, null, ['error game']]);
+  assert.deepEqual([none.asked.worker, none.given, none.reports.map(r => [r.type, r.code, r.detail])], [2, null, [['error', 'game', "undefined#2 can't be loaded"]]]);
+});
+
+test('the details of an error say what it was, once', async () => {
+  const chrome = 'Error: no canvas\n    at start (start.js:1:2)', firefox = 'start@https://example.org/start.js:1:2\n';           // each browser's stack
+  for (const [stack, detail] of [[chrome, chrome], [firefox, 'Error: no canvas\n' + firefox], [undefined, 'Error: no canvas']]) {
+    const g = await start({ broken: Object.assign(new Error('no canvas'), { stack }) });
+    assert.deepEqual(g.reports.map(r => [r.code, r.detail]), [['game', detail]]);
+  }
 });
 
 test('without the saves the game does not start', async () => {                      // it would write over them
@@ -198,4 +207,25 @@ test('keys, and what is not for the game', async () => {
   g.game.volume(0.3);
   assert.equal(g.game.trace.gain.gain.value, 0.3);
   g.say({ type: 'ended' });
+});
+
+test('the folder: its handle, or in Firefox the list of its files', async () => {
+  const { openFiles } = new Function(fs.readFileSync(path.join(__dirname, '..', 'files.js'), 'utf8') + '\nreturn { openFiles };')();
+  const a = new Blob(['abc']), b = new Blob(['12345']), list = [['a.bin', 3], ['Content/B.xnb', 5]], open = (source, list) => openFiles({ ...source, root: 'title' }, list, () => { });
+  const get = (at, n) => { if (!at[n]) throw Object.assign(new Error(n), { name: at.error || 'NotFoundError' }); return at[n]; };
+  const handle = at => ({ getDirectoryHandle: async n => handle(get(at, n)), getFileHandle: async n => ({ getFile: async () => get(at, n) }) });
+  for (const source of [{ folder: handle({ title: { 'a.bin': a, Content: { 'B.xnb': b } } }) }, { files: new Map([['title/a.bin', a], ['title/content/b.xnb', b]]) }]) {
+    const files = await open(source, list);
+    assert.deepEqual(list.map(([n]) => files.get(n).size), [3, 5]);
+    assert.equal(new TextDecoder().decode(await files.get('Content/B.xnb').later(1, 3)), '23');
+    await assert.rejects(open(source, [['c.bin', 1]]), { code: 'folder', message: '"c.bin" is missing in the folder. Build it again.' });
+    await assert.rejects(open(source, [['a.bin', 4]]), { code: 'folder', message: '"a.bin" in the folder is damaged. Build it again.' });
+  }
+  await assert.rejects(open({ folder: handle({ title: { error: 'NotAllowedError' } }) }, list), { code: 'folder', message: "Your browser can't read the game's folder any more. Choose the folder again." });
+  // the folder was made again while the game runs, and this file has become shorter
+  const cut = { size: 3, slice: () => new Blob(['a']) }, file = (await open({ files: new Map([['title/a.bin', cut]]) }, [['a.bin', 3]])).get('a.bin'), gone = { code: 'folder', message: '"a.bin" can\'t be read any more. Choose the folder again.' };
+  globalThis.FileReaderSync = class { readAsArrayBuffer() { return new ArrayBuffer(1); } };
+  await assert.rejects(file.later(0, 3), gone);
+  assert.throws(() => file.now(0, 3), gone);
+  delete globalThis.FileReaderSync;
 });

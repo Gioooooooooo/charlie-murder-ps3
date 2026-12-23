@@ -3,7 +3,7 @@
 //
 //   CellLinkGames.cm.needs = { imports, exports }    what web/build.py's loader offers a module, and what it expects of it
 //   CellLinkGames.cm.start({ canvas, module, manifest, source, names, account, volume, files, report }) -> a promise of { stop(), volume(v), trace }
-//     manifest  the folder's list; files: [[path, size, ...], ...]     source   { folder, root } or, for tests, { http, root }
+//     manifest  the folder's list; files: [[path, size, ...], ...]     source   { folder, root }, { files, root } or, for tests, { http, root }
 //     names     { handle, ... } of a player who is signed in, or null: no network        account  whose saves; 'guest' without one
 //     files     the addresses of this folder's other scripts, by 'charlie-1/<name>'
 //     report(type, fields)   box { buffer, base }, progress { step, done, total, text }, running, stats { fps, ms }, message { text }, and
@@ -229,7 +229,10 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     hidden();
     input(pad, () => { if (gain.context.state === 'suspended') gain.context.resume(); }, closed.signal);
     sound(address('worklet'), ring, gain).catch(e => { trace.log.push('no sound: ' + e); if (!finished) report('message', { text: 'The game has no sound. Leave it and start it again.' }); });
-  })().catch(e => fail('game', String(e && e.stack || e)));
+  })().catch(e => {
+    const why = String(e && e.stack || e);
+    fail('game', e && e.message && !why.includes(e.message) ? `${e}\n${why}` : why);          // Firefox's stack leaves out what the error says
+  });
 
   return {
     trace,

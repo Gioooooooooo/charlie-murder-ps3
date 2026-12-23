@@ -16,10 +16,11 @@ const unreadable = name => folderError(`"${name}" can't be read any more. Choose
 
 // a file: { size, now(from, to), later(from, to) }; both give a Uint8Array, later without holding up the game
 function fromFolder(name, file) {
+  const all = (bytes, from, to) => { if (bytes.byteLength !== to - from) throw unreadable(name); return new Uint8Array(bytes); };       // Firefox reads what is left of a file that was cut off, and says nothing
   return {
     size: file.size,
-    now(from, to) { try { return new Uint8Array(new FileReaderSync().readAsArrayBuffer(file.slice(from, to))); } catch (e) { throw unreadable(name); } },
-    later: async (from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer()),
+    now(from, to) { try { return all(new FileReaderSync().readAsArrayBuffer(file.slice(from, to)), from, to); } catch (e) { throw unreadable(name); } },
+    later: async (from, to) => all(await file.slice(from, to).arrayBuffer(), from, to),
   };
 }
 function fromServer(name, size, url) {
@@ -47,7 +48,7 @@ function fromServer(name, size, url) {
 }
 
 /** Opens every file of the list, [[path, size], ...]: Map path -> file. */
-async function openFiles({ folder, http, root }, list, progress) {
+async function openFiles({ folder, files: given, http, root }, list, progress) {
   if (http) return new Map(list.map(([name, size]) => [name, fromServer(name, size, `${http}${root}/${name.split('/').map(encodeURIComponent).join('/')}`)]));
   const folders = new Map([['', folder]]), files = new Map();
   const open = path => {                               // a folder's handle, asked for once
@@ -59,9 +60,10 @@ async function openFiles({ folder, http, root }, list, progress) {
     while (next < list.length) {
       const [name, size] = list[next++], path = `${root}/${name}`, i = path.lastIndexOf('/');
       let file;
-      try { file = await (await (await open(path.slice(0, i))).getFileHandle(path.slice(i + 1))).getFile(); } catch (e) {
-        throw folderError(e.name === 'NotAllowedError' ? "Your browser can't read the game's folder any more. Choose the folder again." : `"${name}" is missing in the folder. Build it again.`);
+      try { file = given ? given.get(path.toLowerCase()) : await (await (await open(path.slice(0, i))).getFileHandle(path.slice(i + 1))).getFile(); } catch (e) {
+        if (e.name === 'NotAllowedError') throw folderError("Your browser can't read the game's folder any more. Choose the folder again.");
       }
+      if (!file) throw folderError(`"${name}" is missing in the folder. Build it again.`);
       if (file.size !== size) throw folderError(`"${name}" in the folder is damaged. Build it again.`);
       files.set(name, fromFolder(name, file));
       progress(files.size, list.length);

@@ -23,7 +23,8 @@ async function fail(x) {
     await new Promise(ok => setTimeout(ok, 100));
     code = gl && gl.isContextLost() ? 'gpu-lost' : full ? 'memory' : 'game';
   }
-  postMessage({ type: 'error', code, text: code === 'folder' ? x.message : undefined, detail: x && x.errno ? `file system error ${x.errno}` : String(x && (x.stack || x.message) || x) });
+  const why = String(x && (x.stack || x.message) || x), more = x && x.message && !why.includes(x.message) ? `${x}\n` : '';          // Firefox's stack leaves out what the error says
+  postMessage({ type: 'error', code, text: code === 'folder' ? x.message : undefined, detail: x && x.errno ? `file system error ${x.errno}` : more + why });
 }
 const failure = (code, text) => Object.assign(new Error(text), { code });
 

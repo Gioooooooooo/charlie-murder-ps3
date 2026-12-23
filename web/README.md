@@ -1,7 +1,7 @@
 # Charlie Murder in a web browser
 
 The same C that cil2c makes for the PC and the PS3, compiled to WebAssembly with Emscripten, with WebGL 2 for the
-picture and an AudioWorklet for the sound. It plays in Chrome and Edge, in two ways:
+picture and an AudioWorklet for the sound. It plays in Chrome, Edge and Firefox, in two ways:
 
 - **On this PC:** a small server on 127.0.0.1 hands your browser the scripts, the module and the game's files.
 - **On a website** such as CellLink's: the site serves five scripts, the *set*, which hold nothing of the game. The module
@@ -22,7 +22,8 @@ python web/serve.py <build folder> <extracted package> <converted content>
 ```
 
 Then open http://127.0.0.1:8362/ in Edge or Chrome. About 400 MB are read while the logos play. A player's folder that is dropped
-on the page plays from there instead.
+on the page plays from there instead. Firefox needs 17 to 35 ms for each file that comes over HTTP, so a level loads for minutes there. On a
+website's page the game reads from the player's folder, which is fast in Firefox too.
 
 | Pad | Key | Pad | Key |
 | --- | --- | --- | --- |
@@ -55,6 +56,10 @@ The player's folder: `charlie.wasm`, `title/` with the files of `title_files()` 
 CellLink's website also wants `protocol` (`CMN3`), `wasm.sha256` and a SHA-256 as the third entry of each file in it (of a file over 64 MB:
 the SHA-256 of the joined raw SHA-256 values of its 64 MB pieces). Every effect in `Content/fx` needs its `.glsl` and `.params`; without them
 the game plays with wrong colours and says nothing.
+
+Chrome and Edge give a page a handle of that folder, which it can keep for the next visit. Firefox gives only the folder's files, after a choice in its
+window or a drop, and for one visit. So `start()` takes either: `source.folder`, or `source.files`, a Map from each file's path below the folder, in
+small letters, to its `File`.
 
 ## How it works
 
@@ -128,6 +133,9 @@ Edge on a Windows PC (i5-1235U, Intel graphics). The time from one picture to th
 - The 27 ms came after one frame with 14 ms of work. In Node such frames come once or twice in 150 s of play, and never with
   `--no-wasm-deopt`: V8 throws away its optimized code of a function, here a very long one, when an indirect call in it goes to a new
   target. A page can't switch that off.
+- Firefox 162 on the PC, on a private copy of CellLink's website, from the player's folder: title, menus and the first level's first fight at 59.5 pictures
+  a second on average over 60 s, 53 in the slowest second. The longest picture took 43 ms in the level and 135 ms while it loaded. Sound without a
+  pause, saves kept.
 - Sound: 147 s of that play mixed with 0 underruns. In a tab that was hidden for 100 s the game kept 60.00 updates a second. So did a host that was
   hidden for 76 s (two copies in Node), and the other player stayed in the game.
 - Chromium 158 on Linux leaves one more file open in its graphics process for each picture of a WebGPU canvas, and the picture freezes at 16,384 of
@@ -141,4 +149,4 @@ Edge on a Windows PC (i5-1235U, Intel graphics). The time from one picture to th
 
 - Network play on this PC's own page: Xbox LIVE Match fails there with the game's own message, because it goes through a website's connection.
 - Other copies in the same house are found through the website too, not by a search in the local network.
-- Firefox and Safari have not been tried.
+- Safari has not been tried.
