@@ -34,7 +34,7 @@ async function start({ ready = 'given', stored = {}, names = null, taken = false
   const browser = {
     location: { hostname: 'example.org' }, top: { document: { hasFocus: () => focus }, location: { search: '?CM_PLAYER_NAME=Eve&CM_INPUT=1-2:A' } },
     document: Object.assign(new EventTarget(), { hidden: false }), addEventListener: events.addEventListener.bind(events),
-    navigator: { getGamepads: () => pads, storage: { persist() { } },
+    navigator: { getGamepads: () => pads, storage: { persist: async () => { throw new TypeError('no lasting storage here'); } },          // the game does without
       locks: { async request(name, options, held) { if (taken) throw new Error('TimeoutError'); g.waits = true; await late; g.lock = name; await held(); g.lock = null; } } },
     IDBKeyRange: { bound: (from, to, after, before) => n => (after ? n > from : n >= from) && (before ? n < to : n <= to) }, indexedDB: { open() { const r = { result: connect() }; connections.add(r.result); setTimeout(() => r.onsuccess(), 5); return r; } },
     AudioContext: class { audioWorklet = { addModule: async a => { if (failed.has(a) || !here('worklet')) { failed.add(a); throw new Error('AbortError'); } } }; createGain() { return { gain: {}, context: this, connect: x => x }; } close() { } },

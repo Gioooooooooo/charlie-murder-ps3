@@ -201,7 +201,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     } catch (e) { fail('saves', String(e)); }
     if (finished) return unlock();
     for (const [name, bytes] of saves) sizes.set(name, size(name, bytes));
-    navigator.storage.persist();
+    navigator.storage.persist().catch(() => { });              // the saves are stored either way
     key = (saves.find(([name]) => name === INSTALL_KEY) || [])[1];
     if (!key || key.length !== 32) {                          // tells the others in a game that this is the same copy after a restart
       key = crypto.getRandomValues(new Uint8Array(32));

@@ -127,15 +127,17 @@ Edge on a Windows PC (i5-1235U, Intel graphics). The time from one picture to th
 | Laptop, street level | 60.0 | 16.66 | 16.71 | 16.75 | 16.8 |
 | PC, hell level | 60.0 | 16.66 | 16.88 | 17.05 | 18.2 |
 | PC, street level | 60.0 | 16.66 | 16.86 | 17.02 | 18.1 |
+| PC, hell level, Firefox 162 | 60.0 | 16.66 | 17.14 | 19.58 | 25.7 |
 
 - The game's own work in a picture: 0.9 ms on the laptop (p99 1.4 ms) and 1.0 ms on the PC (p99 2.0 ms). A level loads in one black
   picture of 0.2 s and 0.4 s.
 - The 27 ms came after one frame with 14 ms of work. In Node such frames come once or twice in 150 s of play, and never with
   `--no-wasm-deopt`: V8 throws away its optimized code of a function, here a very long one, when an indirect call in it goes to a new
   target. A page can't switch that off.
-- Firefox 162 on the PC, on a private copy of CellLink's website, from the player's folder: title, menus and the first level's first fight at 59.5 pictures
-  a second on average over 60 s, 53 in the slowest second. The longest picture took 43 ms in the level and 135 ms while it loaded. Sound without a
-  pause, saves kept.
+- Firefox's row is with a real window, from the player's folder; the game's own work took 1.4 ms (p99 3.2 ms), and the sound had 0 underruns.
+  A whole visit on a private copy of CellLink's website, twice, on a PC that also did other work: title, menus and the first fight at 59.5 and 59.8
+  pictures a second over 60 s, with one long picture (135 and 263 ms) while the level loaded, sound without a pause, saves kept. All buttons and
+  the left stick of a (made-up) controller arrive there too.
 - Sound: 147 s of that play mixed with 0 underruns. In a tab that was hidden for 100 s the game kept 60.00 updates a second. So did a host that was
   hidden for 76 s (two copies in Node), and the other player stayed in the game.
 - Chromium 158 on Linux leaves one more file open in its graphics process for each picture of a WebGPU canvas, and the picture freezes at 16,384 of
