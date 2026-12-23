@@ -128,7 +128,10 @@ Edge on a Windows PC (i5-1235U, Intel graphics). The time from one picture to th
 - The 27 ms came after one frame with 14 ms of work. In Node such frames come once or twice in 150 s of play, and never with
   `--no-wasm-deopt`: V8 throws away its optimized code of a function, here a very long one, when an indirect call in it goes to a new
   target. A page can't switch that off.
-- Sound: 147 s of that play mixed with 0 underruns. In a hidden tab the game kept 60.00 updates a second.
+- Sound: 147 s of that play mixed with 0 underruns. In a tab that was hidden for 100 s the game kept 60.00 updates a second. So did a host that was
+  hidden for 76 s (two copies in Node), and the other player stayed in the game.
+- Chromium 158 on Linux leaves one more file open in its graphics process for each picture of a WebGPU canvas, and the picture freezes at 16,384 of
+  them, after about 5 minutes. This game's WebGL 2 canvas doesn't do that: 56 open files at the start, 52 after 7,445 pictures.
 - Checked by pictures: title, main menu, character select, hell level, street level. Keys and a made-up gamepad both
   play. Saves were there again after a restart of the browser.
 - The PC build with the shared changes plays the same input; the 38 cil2c tests and the 133 network tests pass; the shared C files compile for
