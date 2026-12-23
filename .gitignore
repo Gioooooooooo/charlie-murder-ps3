@@ -69,3 +69,5 @@ dist/
 # Backups written by editing tools
 *.backup-*
 
+# Web build output holds game code (web/README.md)
+*.wasm

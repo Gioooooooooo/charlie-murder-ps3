@@ -38,4 +38,8 @@ uint32_t cma_device_underruns(void);
 /* provided by cmaudio.c */
 void cma_render(float* out, int frames);          /* interleaved stereo, [-1, 1] */
 
+#if defined(__EMSCRIPTEN__)
+void cma_stream_poll(void);                        /* one pass of the stream thread */
+#endif
+
 #endif /* CMAUDIO_PLATFORM_H */

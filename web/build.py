@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Builds Charlie Murder for a web browser (WebAssembly + WebGL 2): build.py GAME_EXE BUILD [options].
+
+  managed  cil2c, the corlib and the XNA layer (dotnet)       -> BUILD/cil2c, BUILD/bin
+  c        the game's CIL to C                                -> BUILD/gen
+  wasm     Emscripten: that C, runtime/, xna/native, web/*.c  -> BUILD/site/charlie.js, charlie.wasm
+
+An object is rebuilt when its source, a header it included, or the flags changed. Everything in BUILD comes from
+the game: it must stay outside every repository and off public servers. EMSDK_DIR is the folder with install/ and
+emscripten_config (default: Documents/emsdk).
+"""
+import argparse
+import concurrent.futures
+import filecmp
+import glob
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EMSDK = os.environ.get("EMSDK_DIR", os.path.join(os.path.expanduser("~"), "Documents", "emsdk"))
+EMCC = [sys.executable, "-E", os.path.join(EMSDK, "install", "emscripten", "emcc.py")]
+ENV = dict(os.environ, EM_CONFIG=os.path.join(EMSDK, "emscripten_config"))
+
+NATIVE = ["runtime/cil_gc.c", "runtime/cil_io.c", "runtime/cil_runtime.c", "runtime/platform/cil_platform.c",
+          "xna/native/xna_native.c", "xna/native/xna_crypto.c", "xna/native/monocypher/monocypher.c",
+          "xna/native/audio/cmaudio.c", "xna/native/audio/stb_vorbis.c",
+          "web/charlie_web.c", "web/cmgfx_web.c", "web/cmaudio_web.c"]
+INCLUDES = ["runtime", "xna/native", "xna/native/monocypher", "xna/native/rsx", "xna/native/audio", "web"]
+# setjmp/longjmp (the exceptions of the compiled CIL) on WebAssembly's own exception handling;
+# no FMA contraction, float results as in .NET; the CIL's integers wrap and its objects alias
+BASE = ["-std=gnu11", "-sSUPPORT_LONGJMP=wasm", "-ffp-contract=off", "-fno-strict-aliasing", "-fwrapv", "-w"]
+LINK = ["-sSUPPORT_LONGJMP=wasm", "-sENVIRONMENT=worker", "-sALLOW_MEMORY_GROWTH=1", "-sINITIAL_MEMORY=268435456",
+        "-sMAXIMUM_MEMORY=2147483648", "-sSTACK_SIZE=8388608", "-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2",
+        "-sINVOKE_RUN=0", "-sEXIT_RUNTIME=0", "-sFORCE_FILESYSTEM=1", "-lidbfs.js",
+        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free", "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,callMain,HEAPF64", "--profiling-funcs"]
+
+
+def run(cmd):
+    r = subprocess.run(cmd)
+    if r.returncode:
+        sys.exit(f"failed: {' '.join(cmd[:3])} ...")
+
+
+def fresh(obj, src):
+    dep = obj + ".d"
+    if not (os.path.exists(obj) and os.path.exists(dep)):
+        return False
+    t = os.path.getmtime(obj)
+    text = open(dep, encoding="utf-8", errors="replace").read().replace("\\\n", " ")
+    names = re.findall(r"(?:\\ |\S)+", text.split(": ", 1)[1]) if ": " in text else []
+    return all(os.path.exists(n) and os.path.getmtime(n) <= t for n in [src] + [n.replace("\\ ", " ") for n in names])
+
+
+def compile_all(sources, out_dir, flags, jobs):
+    out = os.path.join(out_dir, hashlib.sha1(" ".join(flags).encode()).hexdigest()[:10])
+    os.makedirs(out, exist_ok=True)
+    objs = {s: os.path.join(out, os.path.splitext(os.path.basename(s))[0] + ".o") for s in sources}
+    todo = sorted((s for s in sources if not fresh(objs[s], s)), key=os.path.getsize, reverse=True)
+    t0, failed = time.time(), 0
+
+    def one(s):
+        o = objs[s]
+        r = subprocess.run(EMCC + flags + ["-c", s, "-o", o + ".tmp.o", "-MD", "-MF", o + ".d"], capture_output=True, text=True, env=ENV)
+        if r.returncode == 0:
+            os.replace(o + ".tmp.o", o)
+        return s, r.returncode, r.stderr
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        for s, rc, err in ex.map(one, todo):
+            if rc:
+                failed += 1
+                print(f"FAILED {os.path.basename(s)}\n" + "\n".join([l for l in err.splitlines() if "error" in l][:8] or err.splitlines()[-8:]), flush=True)
+    print(f"compiled {len(todo) - failed} of {len(sources)} files in {time.time() - t0:.0f} s" + (f", {failed} FAILED" if failed else ""), flush=True)
+    if failed:
+        sys.exit(1)
+    return [objs[s] for s in sources]
+
+
+def generate(game, build, split):
+    """cil2c into a new folder; only files that changed replace the old ones, so that the rest is not compiled again."""
+    gen, new = os.path.join(build, "gen"), os.path.join(build, "gen.new")
+    os.makedirs(gen, exist_ok=True)
+    os.makedirs(new, exist_ok=True)
+    run(["dotnet", f"{build}/cil2c/cil2c.dll", "-o", f"{new}/game", "--split", str(split), "--include", "xna_native.h", "--include", "cmaudio.h",
+         game, f"{build}/bin/Cil2C.Xna.dll", f"{build}/bin/Cil2C.Corlib.dll"])
+    names = {os.path.basename(p) for p in glob.glob(f"{new}/game*")}
+    for old in glob.glob(f"{gen}/game*"):
+        if os.path.basename(old) not in names:
+            os.remove(old)
+    for n in names:
+        if not (os.path.exists(f"{gen}/{n}") and filecmp.cmp(f"{new}/{n}", f"{gen}/{n}", shallow=False)):
+            os.replace(f"{new}/{n}", f"{gen}/{n}")
+    shutil.rmtree(new)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("game", help="the game's CIL assembly (game.exe)")
+    ap.add_argument("build", help="output folder, outside the repository")
+    ap.add_argument("--stage", default="managed,c,wasm")
+    ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--opt", default="-O2", help="optimisation of the generated C (default -O2)")
+    ap.add_argument("--quick", action="store_true", help="link without wasm-opt: for testing changes, the result is slower")
+    ap.add_argument("--split", type=int, default=24, help="number of C files for the game")
+    a = ap.parse_args()
+    build = os.path.abspath(a.build).replace("\\", "/")
+    d = build
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            sys.exit(f"{build} is inside a repository ({d}): the output holds the game's code")
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    stages = a.stage.split(",")
+    os.makedirs(build, exist_ok=True)
+    if "managed" in stages:
+        for proj, out in (("compiler/Cil2C/Cil2C.csproj", "cil2c"), ("xna/Xna/Cil2C.Xna.csproj", "bin")):
+            run(["dotnet", "build", f"{REPO}/{proj}", "-c", "Release", "-o", f"{build}/{out}", "--nologo", "-v", "q", "-clp:ErrorsOnly"])
+    if "c" in stages:
+        generate(os.path.abspath(a.game), build, a.split)
+    if "wasm" in stages:
+        repo = REPO.replace("\\", "/")
+        inc = [f"-I{repo}/{i}" for i in INCLUDES] + [f"-I{build}/gen"]
+        game = sorted(p.replace("\\", "/") for p in glob.glob(f"{build}/gen/game*.c"))
+        objs = compile_all([f"{repo}/{s}" for s in NATIVE], f"{build}/obj", ["-O3"] + BASE + inc, a.jobs)
+        objs += compile_all(game, f"{build}/obj", [a.opt] + BASE + inc, a.jobs)
+        os.makedirs(f"{build}/site", exist_ok=True)
+        with open(f"{build}/obj/link.rsp", "w") as f:
+            f.write("\n".join('"' + o.replace("\\", "/") + '"' for o in objs))
+        t0 = time.time()
+        r = subprocess.run(EMCC + [f"@{build}/obj/link.rsp", "-O1" if a.quick else "-O2", "-o", f"{build}/site/charlie.js"] + LINK, env=ENV)
+        if r.returncode:
+            sys.exit("link failed")
+        print(f"linked in {time.time() - t0:.0f} s: {os.path.getsize(build + '/site/charlie.wasm') / 1e6:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()

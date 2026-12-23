@@ -68,6 +68,8 @@ namespace Microsoft.Xna.Framework
         private TimeSpan total = TimeSpan.Zero;
         private long last, accumulated;
         private bool lockstep;
+        private static Game running;
+        private bool hostLoop;
 
         public Game()
         {
@@ -158,7 +160,24 @@ namespace Microsoft.Xna.Framework
             // and build (slower than real time when the machine is slow, faster with novsync).
             lockstep = Native.AutomationLockstep();
             Microsoft.Xna.Framework.Net.NetworkSession.FrameWhileWaiting = FrameWhileWaiting;
-            while (!Ending) Tick();
+            running = this;
+            hostLoop = Native.HostLoop();
+            if (hostLoop) return;   // a browser calls HostFrame for every picture, after Main has returned
+            while (HostFrame()) { }
+        }
+
+        /// <summary>One turn of the game loop: Run's own loop, or a host that cannot be blocked
+        /// (web/charlie_web.c calls this by its C name). False when the game has ended.</summary>
+        private static bool HostFrame()
+        {
+            Game g = running;
+            if (!g.Ending) { g.Tick(); return true; }
+            g.Finish();
+            return false;
+        }
+
+        private void Finish()
+        {
             Microsoft.Xna.Framework.Net.NetworkSession.LeaveCurrent();
             Microsoft.Xna.Framework.Net.NetCellLink.Current.Close();
             EndRun();
@@ -184,6 +203,13 @@ namespace Microsoft.Xna.Framework
             long delta = now - last;
             if (delta < 0) delta = 0;
             last = now;
+            if (hostLoop && !lockstep)
+            {
+                // The host calls at the display's rate. Whole frame times keep one Update per picture
+                // at 60 Hz, where the clock's jitter would make it 0 and 2 now and then.
+                long frames = (delta + target / 2) / target, off = delta - frames * target;
+                if (frames > 0 && off > -20000 && off < 20000) delta = frames * target;
+            }
             if (lockstep)
             {
                 Step(targetElapsedTime, false);

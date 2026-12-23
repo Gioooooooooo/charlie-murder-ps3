@@ -32,7 +32,7 @@
 
 /* Forces callee-saved registers onto the stack before a conservative stack scan.
    setjmp() is used as well (see cil_gc.c); GCC/clang get the stronger builtin. */
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
 #  define CIL_SPILL_REGISTERS() __builtin_unwind_init()
 #else
 #  define CIL_SPILL_REGISTERS() ((void)0)
@@ -75,6 +75,9 @@ void cil_platform_write(int fd, const char* data, size_t len);
 void cil_platform_set_log_file(const char* path);
 void cil_platform_flush(void);
 CIL_NORETURN void cil_platform_exit(int code);
+#if defined(__EMSCRIPTEN__)
+extern int cil_web_keep_alive;      /* 1: exit code 0 leaves the program in memory for the browser to call */
+#endif
 const char* cil_platform_getenv(const char* name);
 /* Monotonic time in 100 ns ticks (System.DateTime/Stopwatch/Environment.TickCount). */
 int64_t cil_platform_ticks(void);

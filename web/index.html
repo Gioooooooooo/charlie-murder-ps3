@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Charlie Murder</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #bbb; font: 14px system-ui, sans-serif; overflow: hidden }
+  #screen { position: absolute; inset: 0; margin: auto; width: min(100vw, 177.78vh); height: min(100vh, 56.25vw) }
+  #state { position: absolute; inset: auto 0 45%; text-align: center; font-size: 18px; pointer-events: none }
+  #help { position: absolute; left: 8px; bottom: 6px; opacity: .75; pointer-events: none }
+  #fps { position: absolute; right: 8px; bottom: 6px; opacity: .75; pointer-events: none }
+  :fullscreen #help, :fullscreen #fps { display: none }
+</style>
+<canvas id="screen" width="1280" height="720"></canvas>
+<div id="state">Loading…</div>
+<div id="help">Enter start · arrows or WASD move · Z or space A · X B · C X · V Y · Q/E LB/RB · 1/3 triggers · Esc back · F full screen</div>
+<div id="fps"></div>
+<script src="/page.js"></script>
+</html>

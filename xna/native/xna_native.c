@@ -231,6 +231,15 @@ static void load_automation(void)
 
 uint8_t xna_automation_lockstep(void) { return (uint8_t)(A.lockstep != 0); }
 
+uint8_t xna_host_loop(void)
+{
+#if defined(__EMSCRIPTEN__)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 static uint32_t scripted_buttons(void)
 {
     uint32_t b = 0;
@@ -357,6 +366,8 @@ void xna_sleep_us(int32_t us)
     if (us <= 0) return;
 #if defined(_WIN32)
     Sleep((DWORD)(us / 1000));
+#elif defined(__EMSCRIPTEN__)
+    (void)us;   /* the browser paces the frames; waiting here would only burn the time */
 #else
     usleep((useconds_t)us);
 #endif
@@ -723,6 +734,12 @@ int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, floa
             if (key('1')) *lt = 1.0f;
             if (key('3')) *rt = 1.0f;
         }
+    }
+#elif defined(__EMSCRIPTEN__)
+    {
+        float a[6] = { 0, 0, 0, 0, 0, 0 };
+        connected = xna_web_pad(index, &b, a);
+        *lx = a[0]; *ly = a[1]; *rx = a[2]; *ry = a[3]; *lt = a[4]; *rt = a[5];
     }
 #endif
     if (index == 0) {

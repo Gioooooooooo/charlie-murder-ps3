@@ -135,6 +135,10 @@ CIL_INLINE void cil_pop_frame(cil_exframe* f) { cil_cur_frame = f->prev; }
 typedef struct cil_vtroot { void* addr; const cil_type* type; } cil_vtroot;
 void* cil_gc_alloc(const cil_type* t, size_t size);
 void cil_gc_collect(void);
+#if defined(__EMSCRIPTEN__)
+/* Collects if that is due (1) or not (0). Only while no compiled method is running: see cil_gc.c. */
+int cil_gc_safepoint(void);
+#endif
 int64_t cil_gc_total_memory(void);
 void cil_gc_set_roots(void** const* refs, size_t nrefs, const cil_vtroot* vts, size_t nvts);
 void cil_gc_add_root(void** slot);

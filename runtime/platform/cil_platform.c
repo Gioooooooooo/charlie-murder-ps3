@@ -167,6 +167,11 @@ void cil_platform_flush(void)
     fflush(stderr);
 }
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+int cil_web_keep_alive;   /* set by a program whose frames the browser calls after main has returned */
+#endif
+
 void cil_platform_exit(int code)
 {
     cil_platform_flush();
@@ -174,6 +179,9 @@ void cil_platform_exit(int code)
     /* end marker for ps3/cil2c-smoke/run.ps1 (the TTY has no "process exited" event) */
     printf("cil2c: exit code %d\n", code);
     fflush(stdout);
+#endif
+#if defined(__EMSCRIPTEN__)
+    if (code == 0 && cil_web_keep_alive) emscripten_exit_with_live_runtime();
 #endif
     exit(code);
 }
@@ -187,6 +195,11 @@ int64_t cil_platform_ticks(void)
     return (int64_t)((double)c.QuadPart * (10000000.0 / (double)f.QuadPart));
 }
 void cil_platform_sleep_ms(int32_t ms) { Sleep((DWORD)(ms < 0 ? 0 : ms)); }
+#elif defined(__EMSCRIPTEN__)
+/* the high-resolution clock (gettimeofday counts whole milliseconds in a browser) */
+int64_t cil_platform_ticks(void) { return (int64_t)(emscripten_get_now() * 10000.0); }
+/* there is one thread, and a sleep would be a busy loop that nothing can happen in */
+void cil_platform_sleep_ms(int32_t ms) { (void)ms; }
 #else
 #include <sys/time.h>
 #include <unistd.h>

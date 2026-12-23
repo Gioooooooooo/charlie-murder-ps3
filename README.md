@@ -79,6 +79,7 @@ game code or data: everything is built on your PC from your copy. Details in
 | cil2c | 38/38 differential tests (19 programs, 2 IL configurations) print the same as .NET 9 | [COMPILER.md](docs/COMPILER.md) |
 | Whole game linked | 178/178 TypeRefs and 747/747 MemberRef rows bound against the corlib and the XNA layer; 8,985 methods compiled to C | [BOOT.md](docs/BOOT.md) |
 | PC boot | logos, title screen, menus, character select and the first level at 60 fps (MSVC `/O2`, OpenGL) | [BOOT.md](docs/BOOT.md#results) |
+| Web browser | the same C as WebAssembly with WebGL 2, served to the own machine only: menus, character select and the first levels at 60 fps with sound | [web/README.md](web/README.md) |
 | PS3 boot in RPCS3 | the same sequence as a PSL1GHT `EBOOT.BIN` (interpreter PPU); 60 fps on the title screen | [BOOT.md](docs/BOOT.md#ps3-in-rpcs3-interpreter-ppu-vulkan) |
 | RPCS3 benchmarks | LLVM PPU recompiler, Vulkan, i5-1235U + Iris Xe: 59.3 / 59.7 / 57.1 fps average over the menus, the opening level and the first street level (9,000 frames); screenshots with RPCS3's performance overlay | [BENCHMARKS.md](docs/BENCHMARKS.md#rpcs3) |
 | **Real PS3** | retail console, PS3HEN on 4.93, installed to `dev_hdd0` and started from the XMB. A 52,238-frame session played by hand with a DualShock 3: 56.9 fps average, 59.7 median; managed heap at most 16.5 MB; 208 MB of textures in RSX memory; sound with 0 underruns over 940 s | [BENCHMARKS.md](docs/BENCHMARKS.md#real-ps3) |
@@ -490,6 +491,7 @@ build output stay outside the repository ([docs/BOOT.md](docs/BOOT.md)).
 | [`bcl/`](bcl) | `corlib/`: the C# BCL subset (incl. threads, `ResourceManager`, the reflection the game uses) |
 | [`content/`](content) | Xbox 360 XNB / LZX / Xenos / XACT converter and `.rsxt` writer |
 | [`xna/`](xna) | `Xna/`: the XNA 4.0 replacement in C#; `native/`: its C side (`xna_native.c`), the cmgfx RSX backend (`rsx/`) and its OpenGL twin (`pc/`) |
+| [`web/`](web/README.md) | The game in a web browser, for local play: Emscripten build, WebGL 2 backend, page and local server |
 | [`ps3/`](ps3) | PSL1GHT build scripts, toolchain installer, `hello_rsx`, `rsx2d-test`, the game's PS3 build (`charlie/`, `build_game.ps1`), RPCS3 configs |
 | [`tests/`](tests) | Test suites (content: 35 tests, run against the real game data when present) |
 | [`docs/`](docs) | [ANALYSIS](docs/ANALYSIS.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [API-SURFACE](docs/API-SURFACE.md) · [CONTENT](docs/CONTENT.md) · [PS3-BUILD](docs/PS3-BUILD.md) · [COMPILER](docs/COMPILER.md) · [RSX-BACKEND](docs/RSX-BACKEND.md) · [BOOT](docs/BOOT.md) |

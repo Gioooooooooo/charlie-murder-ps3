@@ -963,65 +963,73 @@ static int vorbis_blocks(int si, uint32_t gen, const cma_wave* w, uint8_t* mem, 
     return 0;
 }
 
-static void stream_thread(void* arg)
+/* Tops up every stream that has room; 0 = there was nothing to do. */
+static int stream_pass(void)
 {
     static int16_t samples[CMA_READ_BLOCKS * CMA_SLOT_BYTES / 2];      /* aligned for decoded samples */
     uint8_t* tmp = (uint8_t*)samples;
-    (void)arg;
-    while (!E.quit) {
-        int i, did = 0;
-        for (i = 0; i < CMA_MAX_STREAMS; i++) {
-            cma_stream* s = &g_streams[i];
-            uint32_t gen, n, first, room, j, align;
-            uint64_t off;
-            cma_file* file;
-            const cma_wave* w;
-            int64_t got;
-            cma_lock();
-            if (!s->used || s->eof || s->wr - s->rd >= CMA_STREAM_SLOTS || !s->w || s->next_block >= s->w->nblocks) {
-                cma_unlock();
-                continue;
-            }
-            gen = s->gen;
-            room = CMA_STREAM_SLOTS - (s->wr - s->rd);
-            n = s->w->nblocks - s->next_block;
-            if (n > room) n = room;
-            if (n > CMA_READ_BLOCKS) n = CMA_READ_BLOCKS;
-            align = s->w->block_align;
-            first = s->next_block;
-            off = s->wb->data_offset + s->w->offset;
-            file = s->wb->file;
-            w = s->w;
+    int i, did = 0;
+    for (i = 0; i < CMA_MAX_STREAMS; i++) {
+        cma_stream* s = &g_streams[i];
+        uint32_t gen, n, first, room, j, align;
+        uint64_t off;
+        cma_file* file;
+        const cma_wave* w;
+        int64_t got;
+        cma_lock();
+        if (!s->used || s->eof || s->wr - s->rd >= CMA_STREAM_SLOTS || !s->w || s->next_block >= s->w->nblocks) {
             cma_unlock();
-            if (w->codec == CODEC_VORBIS)
-                got = vorbis_blocks(i, gen, w, g_vmem[i], file, off, first, n, tmp) == 0 ? (int64_t)n * align : -1;
-            else
-                got = cma_file_read_at(file, off + (uint64_t)first * align, tmp, n * align);
-            cma_lock();
-            if (s->used && s->gen == gen) {
-                if (got != (int64_t)n * align) {
-                    E.stream_errors++;
-                    s->eof = 1;
-                } else {
-                    for (j = 0; j < n; j++) {
-                        uint32_t slot = (s->wr + j) % CMA_STREAM_SLOTS;
-                        memcpy(s->data + slot * CMA_SLOT_BYTES, tmp + j * align, align);
-                        s->slot_block[slot] = first + j;
-                    }
-                    s->wr += n;
-                    s->next_block += n;
-                    if (s->next_block >= s->w->nblocks) {
-                        if (s->loops_left) { if (s->loops_left != 255) s->loops_left--; s->next_block = 0; }
-                        else s->eof = 1;
-                    }
+            continue;
+        }
+        gen = s->gen;
+        room = CMA_STREAM_SLOTS - (s->wr - s->rd);
+        n = s->w->nblocks - s->next_block;
+        if (n > room) n = room;
+        if (n > CMA_READ_BLOCKS) n = CMA_READ_BLOCKS;
+        align = s->w->block_align;
+        first = s->next_block;
+        off = s->wb->data_offset + s->w->offset;
+        file = s->wb->file;
+        w = s->w;
+        cma_unlock();
+        if (w->codec == CODEC_VORBIS)
+            got = vorbis_blocks(i, gen, w, g_vmem[i], file, off, first, n, tmp) == 0 ? (int64_t)n * align : -1;
+        else
+            got = cma_file_read_at(file, off + (uint64_t)first * align, tmp, n * align);
+        cma_lock();
+        if (s->used && s->gen == gen) {
+            if (got != (int64_t)n * align) {
+                E.stream_errors++;
+                s->eof = 1;
+            } else {
+                for (j = 0; j < n; j++) {
+                    uint32_t slot = (s->wr + j) % CMA_STREAM_SLOTS;
+                    memcpy(s->data + slot * CMA_SLOT_BYTES, tmp + j * align, align);
+                    s->slot_block[slot] = first + j;
+                }
+                s->wr += n;
+                s->next_block += n;
+                if (s->next_block >= s->w->nblocks) {
+                    if (s->loops_left) { if (s->loops_left != 255) s->loops_left--; s->next_block = 0; }
+                    else s->eof = 1;
                 }
             }
-            cma_unlock();
-            did = 1;
         }
-        if (!did) cma_sleep_ms(4);
+        cma_unlock();
+        did = 1;
     }
+    return did;
 }
+
+static void stream_thread(void* arg)
+{
+    (void)arg;
+    while (!E.quit) if (!stream_pass()) cma_sleep_ms(4);
+}
+
+#if defined(__EMSCRIPTEN__)
+void cma_stream_poll(void) { if (E.ready && !E.quit) stream_pass(); }   /* no thread: web/cmaudio_web.c calls it */
+#endif
 
 /* ======================================================================== decoding */
 

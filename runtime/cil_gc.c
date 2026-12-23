@@ -11,6 +11,10 @@
  *  - Sweep frees unmarked blocks. Collection happens when the bytes allocated since
  *    the last collection exceed a threshold (max(4 MB, live bytes)).
  *
+ * WebAssembly keeps locals where no program can read them, so there is no stack to scan. The web
+ * build collects only in cil_gc_safepoint, which the host calls between frames, when no compiled
+ * method is running and the roots are the statics; until then the heap grows.
+ *
  * Not thread-safe yet: the PS3 port needs safepoints for multiple PPU threads.
  */
 #include "cil_runtime.h"
@@ -38,8 +42,10 @@ static size_t g_n_extra;
 static void** g_mark_stack;
 static size_t g_mark_top, g_mark_cap;
 
+#if !defined(__EMSCRIPTEN__)
 static cil_gchdr** g_sorted;           /* objects sorted by address, rebuilt per collection */
 static uintptr_t g_heap_lo, g_heap_hi;
+#endif
 
 static size_t g_collections, g_freed_objects, g_freed_bytes;
 
@@ -80,7 +86,7 @@ void cil_gc_add_root(void** slot)
 void* cil_gc_alloc(const cil_type* t, size_t size)
 {
     cil_gchdr* h;
-    if (g_since + size > g_threshold) cil_gc_collect();
+    if (g_since + size > g_threshold) cil_gc_collect();   /* web: at the next safepoint */
     h = (cil_gchdr*)calloc(1, sizeof(cil_gchdr) + size);
     if (!h) {
         cil_gc_collect();
@@ -176,6 +182,7 @@ static void scan_object(cil_object* o)
     }
 }
 
+#if !defined(__EMSCRIPTEN__)
 static int cmp_hdr(const void* a, const void* b)
 {
     uintptr_t x = (uintptr_t)*(cil_gchdr* const*)a, y = (uintptr_t)*(cil_gchdr* const*)b;
@@ -206,14 +213,19 @@ static CIL_NO_ASAN void scan_range(const char* lo, const char* hi)
         mark_conservative((uintptr_t)*(void* const*)p);
 }
 
+#endif
+
 static CIL_NOINLINE void collect_inner(void* regs)
 {
+#if !defined(__EMSCRIPTEN__)
     void* here = NULL;
     char* sp = (char*)&here;
+#endif
     cil_gchdr* h;
     cil_gchdr** link;
     size_t i, live = 0;
 
+#if !defined(__EMSCRIPTEN__)
     /* sorted object table for the conservative lookup */
     g_sorted = (cil_gchdr**)malloc((g_count ? g_count : 1) * sizeof(cil_gchdr*));
     if (!g_sorted) { fputs("cil gc: out of memory (object table)\n", stderr); abort(); }
@@ -225,16 +237,21 @@ static CIL_NOINLINE void collect_inner(void* regs)
     } else {
         g_heap_lo = g_heap_hi = 0;
     }
+#endif
 
     /* roots */
     for (i = 0; i < g_n_ref_roots; i++) mark(*g_ref_roots[i]);
     for (i = 0; i < g_n_vt_roots; i++) mark_value((const char*)g_vt_roots[i].addr, g_vt_roots[i].type);
     for (i = 0; i < g_n_extra; i++) mark(*g_extra_roots[i]);
+#if !defined(__EMSCRIPTEN__)
     if ((char*)regs < sp) sp = (char*)regs;
     if (g_stack_base) {
         if (sp < g_stack_base) scan_range(sp, g_stack_base + sizeof(void*));
         else scan_range(g_stack_base, sp);          /* upward-growing stack */
     }
+#else
+    (void)regs;
+#endif
 
     /* trace */
     while (g_mark_top) scan_object((cil_object*)g_mark_stack[--g_mark_top]);
@@ -254,8 +271,10 @@ static CIL_NOINLINE void collect_inner(void* regs)
             free(h);
         }
     }
+#if !defined(__EMSCRIPTEN__)
     free(g_sorted);
     g_sorted = NULL;
+#endif
 
     g_live_bytes = live;
     g_since = 0;
@@ -263,6 +282,18 @@ static CIL_NOINLINE void collect_inner(void* regs)
     g_collections++;
 }
 
+#if defined(__EMSCRIPTEN__)
+static int g_wanted;
+void cil_gc_collect(void) { g_wanted = 1; }
+
+int cil_gc_safepoint(void)
+{
+    if (!g_wanted) return 0;
+    g_wanted = 0;
+    collect_inner(NULL);
+    return 1;
+}
+#else
 void cil_gc_collect(void)
 {
     jmp_buf regs;                     /* callee-saved registers end up in here */
@@ -270,6 +301,7 @@ void cil_gc_collect(void)
     if (setjmp(regs) == 0)
         collect_inner(&regs);
 }
+#endif
 
 void cil_gc_print_stats(void)
 {

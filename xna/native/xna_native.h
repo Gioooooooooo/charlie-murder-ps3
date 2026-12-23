@@ -39,6 +39,7 @@ void xna_sleep_us(int32_t us);
 uint8_t xna_quit_requested(void);
 void xna_frame_end(int32_t frame);
 uint8_t xna_automation_lockstep(void);
+uint8_t xna_host_loop(void);      /* 1: a browser calls the frames, Game.Run returns (web/) */
 void xna_log(cil_string* message);
 cil_string* xna_title_path(void);
 cil_string* xna_save_path(void);
@@ -75,6 +76,10 @@ void xna_set_program(intptr_t program);
 /* pads */
 int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, float* rx, float* ry,
                     float* lt, float* rt);
+#if defined(__EMSCRIPTEN__)
+/* web/charlie_web.c: keyboard and gamepads as the page sees them; 1 = connected */
+int xna_web_pad(int32_t index, uint32_t* buttons, float* axes);
+#endif
 void xna_pad_vibrate(int32_t index, float left, float right);
 
 /* network (xna_net.c) */
