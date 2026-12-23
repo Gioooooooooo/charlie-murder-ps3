@@ -9,7 +9,7 @@ const STOP = 0, HIDDEN = 1, STEP = 1000 / 60;
 // the numbers of xna_web_stats; the first four are ms, all but the last two go on rising
 const [GL, GC, SOUND, UPLOAD, GCS, DRAWS, SPRITES, PICTURES, TEXTURES, HEAP, READ] = Array(11).keys();     // READ: added here, ms in files.js
 const log = text => { full ||= /out of memory/i.test(text); postMessage({ type: 'log', text: String(text).trimEnd() }); };
-let over = false;                        // nothing more is sent, the last message is out
+let over = false;                        // the last message is on its way: no more frames, and no second one
 let gl = null;
 let full = false;                        // the program got no more memory in this frame: its C code says so in these words
 let leave = () => {};                    // tells the others in an online game that this copy is gone; without that they wait for 30 s

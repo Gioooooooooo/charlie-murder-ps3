@@ -15,8 +15,8 @@
  * AudioWorklet in a browser (web/cmaudio_web.c).
  *
  * Cue instances are identified by an id (slot + generation); a freed slot makes the old id
- * read as stopped. Settings (cm_autotest.txt keys, or on the PC CM_<KEY> environment
- * variables):
+ * read as stopped. Settings (cm_autotest.txt keys, or on the PC and in a browser CM_<KEY>
+ * environment variables):
  *   audio=0              no audio (every cue stops at once)
  *   audio_device=null    mix in real time without an output device
  *   audio_dump=<file>    write the mixed output as a 16-bit 48 kHz stereo WAV (PC)

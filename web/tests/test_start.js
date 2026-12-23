@@ -8,32 +8,34 @@ const sleep = ms => new Promise(ok => setTimeout(ok, ms)), save = (n = 3, name =
 const until = async test => { for (const end = performance.now() + 20000; !test(); await sleep(1)) if (performance.now() > end) throw new Error('it never came to ' + test); };
 
 /** Account 7 starts the game, as far as `ready`. stored: { name: bytes } of everybody; taken: another tab has the saves; unreadable: the browser can't
-    read them; full: there is no room for a save; refused: { worker, worklet }, how often the website turns that script away. */
-async function start({ ready = 'given', stored = {}, names = null, taken = false, unreadable = false, full = false, pads = [], focus = true, refused = {} } = {}) {
+    read them; full: there is no room for a save; late: another tab gives the saves back when this promise says so; refused: { worker, worklet }, how
+    often the website turns that script away. */
+async function start({ ready = 'given', stored = {}, names = null, taken = false, unreadable = false, full = false, late = null, pads = [], focus = true, refused = {} } = {}) {
   const files = new Map(Object.entries(stored)), events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, worklet: 0 };
-  const g = { files, events, reports, limits, asked, lock: null, open: false, worker: null, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
+  const g = { files, events, reports, limits, asked, full, failures: 0, waits: false, lock: null, get open() { return connections.size; }, worker: null, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
   const here = script => ++asked[script] > (refused[script] || 0), failed = new Set();        // failed: sound scripts that a browser doesn't ask for again
-  const inside = range => [...files].filter(([n]) => range(n));
-  const db = {
-    close() { g.open = false; },
+  const inside = range => [...files].filter(([n]) => range(n)), connections = new Set();
+  const connect = () => ({
+    close() { connections.delete(this); },
     transaction() {
+      if (!connections.has(this)) throw Object.assign(new Error('closing'), { name: 'InvalidStateError' });
       const puts = [], t = { objectStore: () => ({
         put: (bytes, name) => puts.push([name, bytes]), getAllKeys: range => ({ result: inside(range).map(([n]) => n) }), getAll: range => ({ result: inside(range).map(([, b]) => b) }),
       }) };
       setTimeout(() => {
-        if (puts.length ? full : unreadable) { t.error = Object.assign(new Error('full'), { name: 'QuotaExceededError' }); return t.onabort(); }
+        if (puts.length ? g.full : unreadable) { g.failures++; connections.clear(); t.error = Object.assign(new Error('full'), { name: 'QuotaExceededError' }); return t.onabort(); }
         for (const [name, bytes] of puts) files.set(name, bytes);
         t.oncomplete();
       }, 5);
       return t;
     },
-  };
+  });
   const browser = {
     location: { hostname: 'example.org' }, top: { document: { hasFocus: () => focus }, location: { search: '?CM_PLAYER_NAME=Eve&CM_INPUT=1-2:A' } },
     document: Object.assign(new EventTarget(), { hidden: false }), addEventListener: events.addEventListener.bind(events),
     navigator: { getGamepads: () => pads, storage: { persist() { } },
-      locks: { async request(name, options, held) { if (taken) throw new Error('TimeoutError'); g.lock = name; await held(); g.lock = null; } } },
-    IDBKeyRange: { bound: (from, to, after, before) => n => (after ? n > from : n >= from) && (before ? n < to : n <= to) }, indexedDB: { open() { const r = { result: db }; g.open = true; setTimeout(() => r.onsuccess(), 5); return r; } },
+      locks: { async request(name, options, held) { if (taken) throw new Error('TimeoutError'); g.waits = true; await late; g.lock = name; await held(); g.lock = null; } } },
+    IDBKeyRange: { bound: (from, to, after, before) => n => (after ? n > from : n >= from) && (before ? n < to : n <= to) }, indexedDB: { open() { const r = { result: connect() }; connections.add(r.result); setTimeout(() => r.onsuccess(), 5); return r; } },
     AudioContext: class { audioWorklet = { addModule: async a => { if (failed.has(a) || !here('worklet')) { failed.add(a); throw new Error('AbortError'); } } }; createGain() { return { gain: {}, context: this, connect: x => x }; } close() { } },
     AudioWorkletNode: class { constructor() { g.sound = true; } connect(x) { return x; } },
     Worker: class {
@@ -80,11 +82,14 @@ test('the key that tells the others which copy this is', async () => {
 
 test('one last report, after the last save', async () => {
   const g = await start();
-  for (const m of [{ type: 'running' }, save(), save(4), { type: 'ended' }, { type: 'error', code: 'game' }]) g.say(m);
+  g.say({ type: 'running' });
+  g.say(save());
+  await until(() => g.open);                                                        // it is being stored when the next one comes
+  for (const m of [save(4), { type: 'ended' }, { type: 'error', code: 'game' }]) g.say(m);
   await g.game.stop();
   assert.deepEqual(g.reports.map(r => [r.type, r.stored]), [['running', 1], ['ended', 2]]);
   assert.equal(g.files.get(GAME).length, 4);
-  assert.deepEqual([g.lock, g.open, g.worker], [null, false, null]);
+  assert.deepEqual([g.lock, g.open, g.worker], [null, 0, null]);
 });
 
 test('a save that finds no room', async () => {
@@ -95,24 +100,41 @@ test('a save that finds no room', async () => {
   assert.deepEqual(g.reports.map(r => r.text), ["Your game can't save. Free some space on this PC.", 'The game stopped because of an error.']);        // and not that they are kept
 });
 
+test('a save that found no room is stored later, when the player has made some', async () => {
+  const g = await start(), B = '/save/7/cm/b';
+  const refused = async m => { const before = g.failures; g.full = true; g.say(m); await until(() => g.failures > before); g.full = false; };
+  await refused(save(1));
+  g.say(save(2, 'b'));
+  await until(() => g.files.has(B));
+  assert.equal(g.files.get(GAME).length, 1);                                        // with the next one
+  await refused(save(3, 'b'));
+  g.say({ type: 'ended' });
+  await g.game.stop();
+  assert.equal(g.files.get(B).length, 3);                                           // or at the end
+  assert.deepEqual(g.reports.map(r => r.type), ['message', 'ended']);
+});
+
 test('a module that somebody else has built stores no more than 16 MB', async () => {
   const MB = 1 << 20, g = await start({ stored: { [GAME]: new Uint8Array(6 * MB) } });
-  for (const m of [save(6 * MB, '\uffffa'), save(6 * MB, 'b'), save(0, 'c'.repeat(5 * MB)), save(5 * MB), save(4 * MB, 'd'), { type: 'ended' }]) g.say(m);
+  for (const m of [save(6 * MB, '\uffffa'), save(6 * MB, 'b'), save(0, 'c'.repeat(5 * MB)), save(5 * MB), save(4 * MB, 'd'), save(MB - 4100, 'e'), { type: 'ended' }]) g.say(m);
   await g.game.stop();
-  assert.deepEqual([...g.files].map(([n, b]) => [n, b.length / MB]).filter(([n]) => n !== KEY), [[GAME, 5], ['/save/7/cm/\uffffa', 6], ['/save/7/cm/d', 4]]);
-  assert.deepEqual(g.reports.map(r => r.text || r.type), ["Your game can't save. The space for this account's saves is full. Delete them to make room.", 'ended']);
-  const next = await start({ stored: Object.fromEntries(g.files) });
-  assert.equal(next.given.saves.length, 3);                                         // which count then
+  assert.deepEqual([...g.files].map(([n, b]) => [n, Math.ceil(b.length / MB)]).filter(([n]) => n !== KEY), [[GAME, 5], ['/save/7/cm/\uffffa', 6], ['/save/7/cm/d', 4], ['/save/7/cm/e', 1]]);
+  assert.deepEqual(g.reports.map(r => r.text || r.type), ["Your game can't save. Remove your saves from this browser to make room.", 'ended']);
+  const next = await start({ stored: Object.fromEntries(g.files) });                // with the install key they are over the limit now, and all of them count
+  next.say(save(MB - 6000, 'f'));
   next.say({ type: 'ended' });
+  await next.game.stop();
+  assert.deepEqual([next.given.saves.length, next.files.has('/save/7/cm/f')], [4, false]);
 });
 
 test('leaving while the game still starts', async () => {
-  for (const ready of ['lock', 'open', 'worker']) {
-    const g = await start({ ready });
+  for (const ready of ['waits', 'lock', 'open', 'worker']) for (const stored of [{}, { [KEY]: new Uint8Array(32) }]) {
+    let give;
+    const g = await start({ ready, stored, late: ready === 'waits' && new Promise(ok => { give = ok; }) });
     await g.game.stop();
-    await until(() => !g.lock && !g.open && !g.worker);
+    if (give) give();
     await sleep(100);
-    assert.deepEqual([g.given, g.worker, g.reports.map(r => r.type)], [null, null, ['ended']], ready);
+    assert.deepEqual([g.given, g.worker, g.lock, g.open, g.reports.map(r => r.type)], [null, null, null, 0, ['ended']], `${ready} ${Object.keys(stored)}`);
   }
 });
 
@@ -162,7 +184,7 @@ test('keys, and what is not for the game', async () => {
   const words = g.given.pad, none = Array(7).fill(0), M = 32767;
   await sleep(20);
   assert.deepEqual([...words], none);                                               // a gamepad, while the player writes to somebody on the page
-  for (const [code, ...pressed] of [['Enter', 0x10], ['Escape', 0x20], ['Space', 0x1000], ['KeyZ', 0x1000], ['KeyX', 0x2000], ['KeyC', 0x4000], ['KeyV', 0x8000], ['KeyQ', 0x100], ['KeyE', 0x200],
+  for (const [code, ...pressed] of [['Enter', 0x10], ['Escape', 0x20], ['Backspace', 0x20], ['Space', 0x1000], ['KeyZ', 0x1000], ['KeyX', 0x2000], ['KeyC', 0x4000], ['KeyV', 0x8000], ['KeyQ', 0x100], ['KeyE', 0x200],
     ['ArrowUp', 1, 0, M], ['ArrowDown', 2, 0, -M], ['ArrowLeft', 4, -M], ['ArrowRight', 8, M], ['KeyW', 0, 0, M], ['KeyS', 0, 0, -M], ['KeyA', 0, -M], ['KeyD', 0, M],
     ['KeyI', 0, 0, 0, 0, M], ['KeyK', 0, 0, 0, 0, -M], ['KeyJ', 0, 0, 0, -M], ['KeyL', 0, 0, 0, M], ['Digit1', 0, 0, 0, 0, 0, M], ['Digit3', 0, 0, 0, 0, 0, 0, M], ['KeyB', 0]]) {
     g.events.dispatchEvent(Object.assign(new Event('keydown'), { code }));
@@ -170,6 +192,9 @@ test('keys, and what is not for the game', async () => {
     g.events.dispatchEvent(new Event('blur'));                                      // the player looks at another window and lets the key go there
     assert.deepEqual([...words], none, code);
   }
+  const copy = Object.assign(new Event('keydown', { cancelable: true }), { code: 'KeyC', ctrlKey: true });
+  g.events.dispatchEvent(copy);
+  assert.deepEqual([[...words], copy.defaultPrevented], [none, false]);             // the browser's own
   g.game.volume(0.3);
   assert.equal(g.game.trace.gain.gain.value, 0.3);
   g.say({ type: 'ended' });

@@ -4,13 +4,14 @@
 `Texture2D`, `RenderTarget2D`, `GraphicsDevice` and `Effect` call it through cil2c internal
 calls. It draws through PSL1GHT's `librsx`/`libgcm_sys` on the PS3 (`xna/native/rsx/`), and
 there is a second implementation of the same header on Win32 + OpenGL (`xna/native/pc/`) so
-the whole game can run on a PC through cil2c first. Everything below was built and run on
+the whole game can run on a PC through cil2c first, and a third one on WebGL 2 for browsers
+(`web/cmgfx_web.c`, see [web/README.md](../web/README.md)). Everything below was built and run on
 2026-12-13 in RPCS3 v0.0.42-19984 (Vulkan, Intel Iris Xe) and on the same PC with OpenGL 4.6;
 nothing has run on a real PS3 yet.
 
 | Path | What |
 | --- | --- |
-| `xna/native/rsx/cmgfx.h` | The API (plain C, shared by both backends) |
+| `xna/native/rsx/cmgfx.h` | The API (plain C, shared by all backends) |
 | `xna/native/rsx/cmgfx.c` | Device: init, command buffer ring, fences, render targets, viewport, clear, blend/sampler state, present |
 | `xna/native/rsx/cmgfx_texture.c` | `.rsxt` and raw textures, render targets, texture binding with a sampler |
 | `xna/native/rsx/cmgfx_sprite.c` | Sprite batching into the vertex ring, draw calls, blit |

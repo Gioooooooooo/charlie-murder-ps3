@@ -81,8 +81,9 @@ the game plays with wrong colours and says nothing.
 - **One thread.** The sound streams that have a thread of their own elsewhere are read by `cma_stream_poll`. When a level loads in
   an online game, the game waits for the others inside one frame, for up to 20 s: sound goes on, the picture stands still.
 - **Exceptions** are setjmp/longjmp, on WebAssembly's own exception handling.
-- **Saves** live in memory while the game runs. Each file goes to the browser's storage as soon as the game has closed it, up to 16 MB
-  for an account: the module comes from the player's folder, and must not be able to fill the space that all accounts share.
+- **Saves** live in memory while the game runs. Each file goes to the browser's storage as soon as the game has closed it. One that the
+  browser refuses, because the disk is full, is tried again with the next one and at the end. An account gets 16 MB: the module comes from
+  the player's folder, and must not be able to fill the space that all accounts share.
 
 ## Testing
 
@@ -97,34 +98,39 @@ from a player's folder to a level, its saves, stopping, a script that is turned 
 of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
 repository.
 
-With `serve.py` running, `tests/test_browser.js <output folder> [<player's folder>]` checks a level with its sound, the saves, stopping, a hidden
-tab, a second tab, a lost graphics card and scripts that are turned away in a headless Edge, and `tests/play.js` plays: it presses keys or a made-up
-gamepad's buttons, and writes pictures, the log and every frame's times. Both leave pictures of the game in the output folder: keep it out of repositories.
+With `serve.py` running, `tests/test_browser.js <output folder> [<player's folder>]` checks a level with its sound, the saves, a save that the
+browser refuses, stopping, a hidden tab, a second tab, a lost graphics card and scripts that are turned away in a headless Edge, and `tests/play.js`
+plays: it presses keys or a made-up gamepad's buttons, and writes pictures, the log and every frame's times. Both leave pictures of the game in the
+output folder: keep it out of repositories.
 
 ```powershell
 node web/tests/play.js <output folder> --from 1200 --seconds 40 --shots 2,10,30 --keys "0.5:Enter;4:KeyZ;7:KeyZ;10:KeyZ;13:KeyZ"
 ```
 
 The settings of [`xna_native.h`](../xna/native/xna_native.h) work in the address (`?CM_INPUT=...`) and with `--env`, on this PC only
-(but not `CM_SHOTS`, whose place `--shots` takes, `CM_VRAM_LIMIT` and `CM_AUDIO_DEVICE`).
+(but not `CM_SHOTS`, whose place `--shots` takes, `CM_VRAM_LIMIT`, `CM_AUDIO_DEVICE` and `CM_AUDIO_DUMP`).
 `CM_NOVSYNC=1` with `CM_LOCKSTEP=1` runs as fast as it can.
 
 ## Results
 
-2026-12-23, laptop with a Ryzen 7 PRO 6850U (Radeon 680M), Chromium on Linux at 60 Hz, 1280x720, a scripted fight. The time from one picture to
-the next, in ms, over 30 s each:
+2026-12-23, a scripted fight at 1280x720 and 60 Hz in headless browsers: Chromium on a Linux laptop (Ryzen 7 PRO 6850U, Radeon 680M) and
+Edge on a Windows PC (i5-1235U, Intel graphics). The time from one picture to the next, in ms, over 30 s each:
 
 | | Average fps | p50 | p95 | p99 | Longest |
 | --- | --- | --- | --- | --- | --- |
-| Hell level | 60.0 | 16.66 | 16.73 | 16.75 | 16.9 |
-| Street level | 60.0 | 16.66 | 16.73 | 16.75 | 16.8 |
-| Street level, later | 60.0 | 16.66 | 16.73 | 16.75 | 16.9 |
+| Laptop, hell level | 60.0 | 16.66 | 16.71 | 16.74 | 27.4 |
+| Laptop, street level | 60.0 | 16.66 | 16.71 | 16.75 | 16.8 |
+| PC, hell level | 60.0 | 16.66 | 16.88 | 17.05 | 18.2 |
+| PC, street level | 60.0 | 16.66 | 16.86 | 17.02 | 18.1 |
 
-- The game's own work in a picture: 1.0 ms, p99 1.5 ms, longest 5 ms. A level loads in one black picture of 0.2 s.
-- Sound: 148 s of that play mixed with 0 underruns. In a hidden tab the game kept 60.00 updates a second.
+- The game's own work in a picture: 0.9 ms on the laptop (p99 1.4 ms) and 1.0 ms on the PC (p99 2.0 ms). A level loads in one black
+  picture of 0.2 s and 0.4 s.
+- The 27 ms came after one frame with 14 ms of work. In Node such frames come once or twice in 150 s of play, and never with
+  `--no-wasm-deopt`: V8 throws away its optimized code of a function, here a very long one, when an indirect call in it goes to a new
+  target. A page can't switch that off.
+- Sound: 147 s of that play mixed with 0 underruns. In a hidden tab the game kept 60.00 updates a second.
 - Checked by pictures: title, main menu, character select, hell level, street level. Keys and a made-up gamepad both
   play. Saves were there again after a restart of the browser.
-- On Windows this version has not been measured; an older one ran there at 57 to 60 fps (i5-1235U with Intel graphics, Edge).
 - The PC build with the shared changes plays the same input; the 38 cil2c tests and the 133 network tests pass; the shared C files compile for
   the PS3 (not linked or run there).
 

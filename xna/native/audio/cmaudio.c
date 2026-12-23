@@ -568,7 +568,7 @@ intptr_t cmaudio_soundbank_create(intptr_t engine, cil_string* gpath)
     cma_soundbank* sb;
     const uint8_t* p;
     uint32_t nwb, ncue, nsnd, ntrk, nev, nwave, nvent, nrpc, strsize, name_off, i;
-    size_t need;
+    uint64_t need;                                          /* size_t has 32 bits in a browser: a damaged count would wrap */
     if (!E.ready || !engine) return 0;
     path = runtime_path(gpath, ".cmsb");
     d = path ? read_whole(path, &size) : NULL;
@@ -576,8 +576,8 @@ intptr_t cmaudio_soundbank_create(intptr_t engine, cil_string* gpath)
     if (size < 52 || memcmp(d, "CMSB", 4) != 0 || be32(d + 4) != 1) { cma_log("audio: %s: not a CMSB v1 file\n", path); free(d); free(path); return 0; }
     nwb = be32(d + 8); ncue = be32(d + 12); nsnd = be32(d + 16); ntrk = be32(d + 20); nev = be32(d + 24);
     nwave = be32(d + 28); nvent = be32(d + 32); nrpc = be32(d + 36); strsize = be32(d + 40); name_off = be32(d + 44);
-    need = 52 + (size_t)nwb * 4 + (size_t)ncue * 24 + (size_t)nvent * 12 + (size_t)nsnd * 20 + (size_t)ntrk * 20 +
-           (size_t)nev * 44 + (size_t)nwave * 4 + (size_t)nrpc * 2 + strsize;
+    need = 52 + (uint64_t)nwb * 4 + (uint64_t)ncue * 24 + (uint64_t)nvent * 12 + (uint64_t)nsnd * 20 + (uint64_t)ntrk * 20 +
+           (uint64_t)nev * 44 + (uint64_t)nwave * 4 + (uint64_t)nrpc * 2 + strsize;
     if (nwb > CMA_MAX_BANKS || need > size) { cma_log("audio: %s: bad table sizes\n", path); free(d); free(path); return 0; }
     sb = (cma_soundbank*)calloc(1, sizeof(*sb));
     sb->ncues = (int)ncue; sb->nsounds = (int)nsnd; sb->ntracks = (int)ntrk; sb->nevents = (int)nev;

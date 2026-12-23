@@ -1,18 +1,19 @@
 // page.js: plays a finished build on this PC. It does for web/start.js what the website's page does: reads the folder's list, compiles
 // the module and starts the game. /folder/ is the player's folder as web/serve.py puts it together; a real one can be dropped on the page.
-// Settings of xna_native.h and cmaudio.h work in the address (?CM_LOCKSTEP=1&CM_INPUT=...), but not CM_SHOTS, CM_VRAM_LIMIT and CM_AUDIO_DEVICE.
+// Settings of xna_native.h and cmaudio.h work in the address (?CM_LOCKSTEP=1&CM_INPUT=...), but not CM_SHOTS, CM_VRAM_LIMIT, CM_AUDIO_DEVICE and CM_AUDIO_DUMP.
 'use strict';
 const charlie = window.charlie = { game: null, running: false, ended: null, reports: [] };
 const $ = id => document.getElementById(id);
 let timer = 0;
-const say = (text, ms) => { $('state').textContent = text; clearTimeout(timer); if (ms) timer = setTimeout(say, ms, ''); };
+const say = (text, ms) => { $('state').textContent = text; clearTimeout(timer); timer = ms ? setTimeout(say, ms, '') : 0; };
+const mention = text => { if (!timer) say(text); };            // not over a message that is still being read
 const HINT = 'Press a key or click for sound';
 const files = Object.fromEntries(['start', 'loader', 'worker', 'files', 'worklet'].map(n => [`charlie-1/${n}`, `/play/charlie-1/${n}.js`]));
 
 const report = (type, fields) => {
   charlie.reports.push(type);
-  if (type === 'progress') say(fields.text + (fields.total > 1 ? ` ${Math.round(fields.done / fields.total * 100)}%` : ''));
-  if (type === 'running') { charlie.running = true; say(charlie.game.trace.gain.context.state === 'running' ? '' : HINT); }
+  if (type === 'progress') mention(fields.text + (fields.total > 1 ? ` ${Math.round(fields.done / fields.total * 100)}%` : ''));
+  if (type === 'running') { charlie.running = true; mention(charlie.game.trace.gain.context.state === 'running' ? '' : HINT); }
   if (type === 'stats') { $('fps').textContent = `${fields.fps.toFixed(0)} fps, longest ${fields.ms.toFixed(1)} ms`; if ($('state').textContent === HINT && charlie.game.trace.gain.context.state === 'running') say(''); }
   if (type === 'message') say(fields.text, 8000);
   if (type === 'error' || type === 'ended') {
@@ -24,18 +25,19 @@ const report = (type, fields) => {
 
 /** A game in a new canvas, in the place of the one before; a second call waits for the first. player: names and account as start() takes them. */
 let last = Promise.resolve();
-charlie.play = (source, player) => last = last.then(() => play(source, player));
+charlie.play = (source, player) => last = last.then(() => play(source, player)).catch(e => report('error', { text: "The game can't be started.", detail: String(e && e.stack || e) }));
 async function play(source, player = { names: null, account: 'guest' }) {
   const read = async name => source.http ? fetch(source.http + name) : new Response(await (await source.folder.getFileHandle(name)).getFile());
   const { needs, start } = CellLinkGames.cm;
-  let manifest, module;
+  let manifest, module, text = "This isn't a folder with Charlie Murder for the web.";
   try {
     manifest = await (await read('celllink-web.json')).json();
+    if (manifest.game !== 'cm') throw new Error('it is for ' + manifest.game);
     module = await WebAssembly.compile(await (await read(manifest.wasm.path)).arrayBuffer());
     const wrong = WebAssembly.Module.imports(module).map(i => `${i.module}.${i.name}`).filter(n => !needs.imports.includes(n));
-    if (wrong.length) throw new Error('the module wants ' + wrong);
+    if (wrong.length) { text = 'This copy was made for another version of the player. Build it again.'; throw new Error('the module wants ' + wrong); }
   } catch (e) {                                                 // a game that is running goes on
-    return report(charlie.game && !charlie.ended ? 'message' : 'error', { text: "This isn't a folder with Charlie Murder for the web.", detail: String(e) });
+    return report(charlie.game && !charlie.ended ? 'message' : 'error', { text, detail: String(e) });
   }
   if (charlie.game) await charlie.game.stop();
   for (const old of document.querySelectorAll('canvas')) old.remove();

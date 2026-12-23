@@ -53,24 +53,28 @@ const twice = (load, address) => load(address).catch(() => new Promise(ok => set
 /** Holds the lock until the function it gives is called. */
 const lock = name => new Promise((ok, no) => navigator.locks.request(name, { signal: AbortSignal.timeout(LOCK_WAIT) }, () => new Promise(free => ok(free))).catch(no));
 
-const openStore = () => new Promise((ok, no) => {
-  const r = indexedDB.open(SAVES, 1);
-  r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-  r.onsuccess = () => ok(r.result);
-  r.onerror = () => no(r.error);
-});
-const readAll = (db, place) => new Promise((ok, no) => {
-  const t = db.transaction(STORE), files = t.objectStore(STORE), range = IDBKeyRange.bound(place, place.slice(0, -1) + '0', false, true);       // '0' follows '/'
-  const names = files.getAllKeys(range), bytes = files.getAll(range);
-  t.oncomplete = () => ok(names.result.map((n, i) => [n.slice(place.length), bytes.result[i]]));
-  t.onabort = () => no(t.error);
-});
-const write = (db, name, bytes) => new Promise((ok, no) => {
-  const t = db.transaction(STORE, 'readwrite', { durability: 'strict' });
-  t.objectStore(STORE).put(bytes, name);
-  t.oncomplete = ok;
-  t.onabort = () => no(t.error);
-});
+/** The results of one transaction, over a connection of its own: the browser may close one at any time, for example after a write on a full disk. */
+async function transact(mode, work) {
+  const db = await new Promise((ok, no) => {
+    const r = indexedDB.open(SAVES, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+  try {
+    return await new Promise((ok, no) => {
+      const t = db.transaction(STORE, mode, { durability: 'strict' }), requests = work(t.objectStore(STORE));
+      t.oncomplete = () => ok(requests.map(r => r.result));
+      t.onabort = () => no(t.error);
+    });
+  } finally { db.close(); }
+}
+const readAll = async place => {
+  const range = IDBKeyRange.bound(place, place.slice(0, -1) + '0', false, true);       // '0' follows '/'
+  const [names, bytes] = await transact('readonly', files => [files.getAllKeys(range), files.getAll(range)]);
+  return names.map((n, i) => [n.slice(place.length), bytes[i]]);
+};
+const write = (name, bytes) => transact('readwrite', files => [files.put(bytes, name)]);
 
 // ---- sound
 
@@ -141,8 +145,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
   const ctl = shared(Int32Array, 2), pad = shared(Int32Array, 7), ring = { ctl: shared(Int32Array, 4), data: shared(Float32Array, 65536 * 2), frames: 65536 };
   const closed = new AbortController(), gain = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }).createGain();
   const trace = { log: [], stats: [], ring, gain };
-  let worker = null, db = null, unlock = () => {}, written = Promise.resolve(), told = false, finished = null;
-  const free = () => { if (db) db.close(); unlock(); };
+  let worker = null, unlock = () => {}, written = Promise.resolve(), told = false, finished = null;
   gain.gain.value = volume;
 
   /** The one way out: no more input, the last saves are stored, then the page is told. */
@@ -150,29 +153,35 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     closed.abort();
     if (worker) worker.terminate();
     gain.context.close();
-    await written;
-    free();
+    await storeWaiting();
+    unlock();
     if (fields.code === 'game' && !told) fields.text += ' Your saves are kept.';
     report(type, fields);
   });
   const fail = (code, detail, text) => finish('error', { code, text: text || TEXTS[code], detail: [detail, ...trace.log.slice(-30)].join('\n') });
 
-  const sizes = new Map();
+  const sizes = new Map(), size = (name, bytes) => 2 * name.length + bytes.length + 1000;
   /** Whether there is room for a save. A module that somebody else has built must not fill the space that all accounts and games share. */
   const fits = (name, bytes) => {
-    const size = 2 * name.length + bytes.length + 1000, others = [...sizes].reduce((sum, [n, s]) => n === name ? sum : sum + s, 0);
-    if (others + size > MOST) return false;
-    sizes.set(name, size);
+    const others = [...sizes].reduce((sum, [n, s]) => n === name ? sum : sum + s, 0);
+    if (others + size(name, bytes) > MOST) return false;
+    sizes.set(name, size(name, bytes));
     return true;
   };
+  const tell = text => { if (!told) report('message', { text: "Your game can't save. " + text }); told = true; };
+  const waiting = new Map();                                  // name -> bytes: saves that aren't stored yet
+  /** Stores them, one after the other. What the browser refuses gets another try with the next save and at the end: the player may have made room. */
+  const storeWaiting = () => written = written.then(async () => {
+    for (const [name, bytes] of waiting) try {
+      await write(place + name, bytes);
+      if (waiting.get(name) === bytes) waiting.delete(name);
+    } catch (e) { tell(e && e.name === 'QuotaExceededError' ? 'Free some space on this PC.' : 'Leave it and start it again.'); }
+  });
   const store = (name, bytes) => {
     if (name === INSTALL_KEY) return;                         // only this script writes it: the next module that plays here copies it into its memory
-    const room = fits(name, bytes), one = (room ? write(db, place + name, bytes) : Promise.reject()).catch(e => {
-      if (!told) report('message', { text: "Your game can't save. " + (!room ? "The space for this account's saves is full. Delete them to make room."
-        : e && e.name === 'QuotaExceededError' ? 'Free some space on this PC.' : 'Leave it and start it again.') });
-      told = true;
-    });
-    written = Promise.all([written, one]);
+    if (!fits(name, bytes)) return tell('Remove your saves from this browser to make room.');
+    waiting.set(name, bytes);
+    storeWaiting();
   };
 
   let box = null;
@@ -188,17 +197,16 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     let saves, key;
     try {
       unlock = await lock(`celllink-save-${account}-cm`);
-      db = await openStore();
-      saves = await readAll(db, place);
+      saves = await readAll(place);
     } catch (e) { fail('saves', String(e)); }
-    if (finished) return free();
-    for (const [name, bytes] of saves) fits(name, bytes);
+    if (finished) return unlock();
+    for (const [name, bytes] of saves) sizes.set(name, size(name, bytes));
     navigator.storage.persist();
     key = (saves.find(([name]) => name === INSTALL_KEY) || [])[1];
     if (!key || key.length !== 32) {                          // tells the others in a game that this is the same copy after a restart
       key = crypto.getRandomValues(new Uint8Array(32));
-      await write(db, place + INSTALL_KEY, key).catch(() => { key = null; });
-      if (finished) return free();
+      await write(place + INSTALL_KEY, key).catch(() => { key = null; });
+      if (finished) return unlock();
     }
 
     worker = await twice(thread, address('worker'));

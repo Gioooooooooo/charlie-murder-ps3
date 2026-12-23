@@ -244,7 +244,8 @@ namespace Microsoft.Xna.Framework
                     updates++;
                     Step(targetElapsedTime, slow);
                 }
-                if (accumulated >= target) accumulated = 0;   // drop the backlog
+                // Drop the backlog. On a display a little stays: from exactly 0 a single late call would cost a picture.
+                if (accumulated >= target) accumulated = paced ? target / 16 : 0;
             }
             else
             {
