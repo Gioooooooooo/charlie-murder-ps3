@@ -1,6 +1,7 @@
 /*
  * cmaudio_platform.h - what the mixer (cmaudio.c) needs from a target:
- * cmaudio_ps3.c (lv2 threads, mutex, file system, libaudio) or cmaudio_pc.c (Win32, waveOut).
+ * cmaudio_ps3.c (lv2 threads, mutex, file system, libaudio), cmaudio_pc.c (Win32, waveOut) or
+ * web/cmaudio_web.c (a browser: no threads, an AudioWorklet).
  */
 #ifndef CMAUDIO_PLATFORM_H
 #define CMAUDIO_PLATFORM_H

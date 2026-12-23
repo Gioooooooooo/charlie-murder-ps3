@@ -47,7 +47,10 @@ dotnet <out>\cil2c-bin\cil2c.dll --link-report --md report.md <path>\game.exe <o
 C functions bound with `[RuntimeImport]` outside `runtime/`. `--split N` writes `<out>.h`,
 `<out>_data.c` (static fields, string literals, type descriptors, thunks, glue, `main`) and N
 files `<out>_NN.c` with the method bodies instead of one file; every symbol then has external
-linkage, and the C compiler can build the files in parallel (the game uses 24). Environment variables of a
+linkage, and the C compiler can build the files in parallel (the game uses 24). `--warm-up N` is
+for browsers, which compile a function at its first call: up to 55 ms for the game's longest, a
+jolt in the middle of play. Every method with more than N characters of C is then called once
+before the program starts, and returns at once (the web build uses 2000). Environment variables of a
 generated program: `CIL2C_GC_THRESHOLD=<bytes>` (collection threshold, default 4 MB),
 `CIL2C_GC_STATS=1` (print collector statistics at exit).
 
@@ -225,6 +228,8 @@ type as initialized, like .NET on one thread).
   misaligned reference aborts with the name of the type being traced.
 * A collection runs when the bytes allocated since the last one exceed max(threshold, live
   bytes). The tests run with a 256 KB threshold so that every test collects often.
+* In the web build no program can read the stack. `cil_gc_collect` only makes a note there, and the host
+  calls `cil_gc_safepoint` between frames, when only the static fields and slots are roots.
 * Single-threaded today. Plan for threads: all PPU threads stop at safepoints (polls on
   loop back-edges and in allocation; lv2 has no signals), each thread registers its stack
   range, `cil_gc_alloc` takes a lock. Not implemented: finalizers, weak references, moving

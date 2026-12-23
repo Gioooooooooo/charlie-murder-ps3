@@ -35,7 +35,8 @@ namespace Microsoft.Xna.Framework
         internal static bool Verbose;
         internal static List<string> Kept;      // what was logged, for a test that looks at it
         internal static long Ticks() { return World.Now; }
-        internal static void SleepMicroseconds(int us) { World.Now += us * 10L; }
+        internal static void NetWait(int us) { World.Now += us * 10L; }
+        internal static void SleepMicroseconds(int us) { NetWait(us); }     // what older revisions call (run_tests.py --source)
         internal static void Log(string message)
         {
             LogLines++;

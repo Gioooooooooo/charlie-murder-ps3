@@ -34,6 +34,10 @@ public sealed partial class Compiler
     /// symbol gets external linkage. Set before Run().</summary>
     public bool Split;
     public string Linkage => Split ? "" : "static ";
+    /// <summary>Methods with a longer body than this (characters of C) are called once before the program
+    /// starts and return at once: a browser compiles a function at its first call. -1: none. Set before Run().</summary>
+    public int WarmUp = -1;
+    public readonly List<MethodInst> Warmed = new();
     readonly Dictionary<string, FieldRef> statics = new();
     readonly List<string> staticOrder = new();
     readonly HashSet<NamedType> cctorTypes = new();
@@ -504,6 +508,8 @@ public sealed partial class Compiler
     }
 
     public string ThisCType(MethodInst m) => TS.IsValueType(m.Owner) ? CType(TS.ByRef(m.Owner)) : CType(m.Owner);
+
+    public string Zero(TType t) => KindOf(t) == SK.VT ? $"({CType(t)}){{0}}" : "0";
 
     public string Prototype(MethodInst m, bool volatileParams, string nameOverride = null)
     {

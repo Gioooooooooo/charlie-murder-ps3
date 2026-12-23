@@ -1,89 +1,80 @@
-// play.js OUT [options]: runs the web build in a headless Edge of its own and records what it does. Needs serve.py running.
+// play.js OUT [options]: plays the web build in a browser without a window and records what it does. Needs serve.py running.
 //   --from F           time 0 is when the game has drawn F frames (default 10: loaded)
 //   --seconds N        how long after that (default 30)                   --url U        default http://127.0.0.1:8362/
 //   --env K=V          a CM_ setting (repeat), e.g. --env CM_INPUT="700-705:START"
+//   --folder PATH      a player's folder of this PC, dropped on the page, instead of serve.py's
 //   --shots 5,10,20    pictures of the page at these seconds, or          --frames 600,900  when the game has drawn that many
 //   --keys "3:Enter;5:KeyZ;6-9:ArrowRight"   real key events at these seconds (from-to holds the key)
 //   --pad "3:0;6-9:15"  buttons of a made-up standard gamepad (0 A, 1 B, 2 X, 3 Y, 9 start, 12-15 up down left right)
 //   --profile A,B      CPU profile of the game's thread between these seconds (busiest functions, and OUT/worker.cpuprofile)
-//   --port P           browser debugging port (default 9379)
+// The browser: see browser.js. OUT gets log.txt, stats.json and frames.json: of every picture the ms since the one before, in the
+// game, and there in WebGL, collecting, sound, uploads and files.
 'use strict';
-const { spawn } = require('child_process'), fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), { open, sleep } = require('./browser.js');
 const args = process.argv.slice(2), out = path.resolve(args[0]), opt = {}, env = [];
 for (let i = 1; i < args.length; i += 2) if (args[i] === '--env') env.push(args[i + 1]); else opt[args[i].slice(2)] = args[i + 1];
-const PORT = +opt.port || 9379, seconds = +opt.seconds || 30, wait = ms => new Promise(r => setTimeout(r, ms));
-const url = (opt.url || 'http://127.0.0.1:8362/') + '?' + env.map(e => e.split('=')[0] + '=' + encodeURIComponent(e.slice(e.indexOf('=') + 1))).join('&');
+const seconds = +opt.seconds || 30, url = (opt.url || 'http://127.0.0.1:8362/') + '?' + env.map(e => e.split('=')[0] + '=' + encodeURIComponent(e.slice(e.indexOf('=') + 1))).join('&');
+const FRAME = '(charlie.game && charlie.game.trace.stats.length ? charlie.game.trace.stats.at(-1).frame : 0)', list = text => (text || '').split(/[,;]/).filter(Boolean);
 fs.mkdirSync(out, { recursive: true });
-const edge = spawn(process.env.EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(out, 'profile')}`,
-  '--no-first-run', '--disable-extensions', '--disable-component-update', '--disable-sync', '--disable-default-apps', '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--mute-audio', '--window-size=1296,820', 'about:blank'], { stdio: 'ignore' });
-let ws, id = 0, said = 0;
-const calls = new Map(), workers = [];
-const send = (method, params = {}, sessionId) => new Promise((ok, no) => { calls.set(++id, { ok, no }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
 
-async function main() {
-  let v;
-  for (let i = 0; i < 60 && !v; i++) { await wait(200); v = await fetch(`http://127.0.0.1:${PORT}/json/version`).then(r => r.json()).catch(() => null); }
-  if (!v) throw new Error('no browser');
-  ws = new WebSocket(v.webSocketDebuggerUrl);
-  await new Promise(r => ws.onopen = r);
-  ws.onmessage = m => {
-    const d = JSON.parse(m.data);
-    if (d.id) { const c = calls.get(d.id); calls.delete(d.id); d.error ? c.no(new Error(d.error.message)) : c.ok(d.result); }
-    else if (d.method === 'Target.attachedToTarget' && d.params.targetInfo.type === 'worker') { workers.push(d.params.sessionId); send('Log.enable', {}, d.params.sessionId).catch(() => { }); }
-    else if (d.method === 'Log.entryAdded' && d.params.entry.level !== 'info' && said++ < 20) console.log(`browser: ${d.params.entry.text} ${d.params.entry.url || ''}`);
-  };
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' }), { sessionId: page } = await send('Target.attachToTarget', { targetId, flatten: true });
-  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, page);
-  await send('Page.enable', {}, page);
-  if (opt.pad) await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.testPad = { connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
-    navigator.getGamepads = () => [testPad, null, null, null];` }, page);
-  await send('Page.navigate', { url }, page);
-  const js = async e => { const r = await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true }, page); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception.description); return r.result.value; };
-  const t00 = Date.now();
-  while (!await js('window.charlie && (charlie.started || charlie.ended)').catch(() => false)) { if (Date.now() - t00 > 90000) throw new Error('did not start: ' + await js('charlie.log.slice(-5).join("\\n")')); await wait(100); }
-  while (await js('charlie.stats.length ? charlie.stats.at(-1).frame : 0') < (+opt.from || 10) && !await js('charlie.ended')) { if (Date.now() - t00 > 120000) throw new Error('not loaded'); await wait(100); }
-  const t0 = Date.now(), jobs = [];
-  console.log(`loaded after ${((t0 - t00) / 1000).toFixed(1)} s`);
-  const shot = async name => { const r = await send('Page.captureScreenshot', { format: 'jpeg', quality: 80 }, page); fs.writeFileSync(path.join(out, name + '.jpg'), Buffer.from(r.data, 'base64')); };
-  const at = (s, f) => jobs.push(wait(s * 1000).then(f));
-  for (const s of (opt.shots || '').split(',').filter(Boolean)) at(+s, () => shot('t' + s.padStart(3, '0')));
-  for (const f of (opt.frames || '').split(',').filter(Boolean)) jobs.push((async () => { while (await js('charlie.stats.length ? charlie.stats.at(-1).frame : 0') < +f) { if (Date.now() - t0 > seconds * 1000) return; await wait(100); } await shot('f' + f.padStart(5, '0')); })());
-  const CODE = { Enter: 13, Escape: 27, Space: 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
-  for (const k of (opt.keys || '').split(';').filter(Boolean)) {
-    const [when, code] = k.split(':'), [a, b] = when.split('-').map(Number), vk = CODE[code] || code.slice(-1).charCodeAt(0), key = type => send('Input.dispatchKeyEvent', { type, code, key: code, windowsVirtualKeyCode: vk }, page);
-    at(a, () => key('keyDown')); at(b || a + 0.03, () => key('keyUp'));
+async function play(browser) {
+  const p = await browser.page(url, opt.pad && `window.testPad = { connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+    navigator.getGamepads = () => [testPad, null, null, null];`), { js } = p;
+  if (opt.folder) {
+    await p.wait('window.charlie && (charlie.game || charlie.ended)');
+    await js('(async () => { if (charlie.game) await charlie.game.stop(); Object.assign(charlie, { game: null, running: false, ended: null }); })()');
+    await p.drop(opt.folder);
   }
-  for (const k of (opt.pad || '').split(';').filter(Boolean)) {
+  const asked = Date.now();
+  await p.wait('charlie.running || charlie.ended', 90000);
+  await p.wait(`${FRAME} >= ${+opt.from || 10} || charlie.ended`, 120000);
+  const t0 = Date.now(), jobs = [], at = (s, f) => jobs.push(sleep(s * 1000).then(f));
+  console.log(`loaded after ${((t0 - asked) / 1000).toFixed(1)} s`);
+  for (const s of list(opt.shots)) at(+s, () => p.shot(path.join(out, `t${s.padStart(3, '0')}.jpg`)));
+  for (const f of list(opt.frames)) jobs.push(p.wait(`${FRAME} >= ${f}`, seconds * 1000).then(() => p.shot(path.join(out, `f${f.padStart(5, '0')}.jpg`))));
+  for (const k of list(opt.keys)) { const [when, code] = k.split(':'), [a, b] = when.split('-').map(Number); at(a, () => p.key(code, true)); at(b || a + 0.03, () => p.key(code, false)); }
+  for (const k of list(opt.pad)) {
     const [when, n] = k.split(':'), [a, b] = when.split('-').map(Number), set = v => js(`testPad.buttons[${+n}] = { pressed: ${!!v}, value: ${v} }; 0`);
     at(a, () => set(1)); at(b || a + 0.1, () => set(0));
   }
   if (opt.profile) {
-    const [a, b] = opt.profile.split(',').map(Number), w = () => workers[0];
-    at(a, async () => { await send('Profiler.enable', {}, w()); await send('Profiler.setSamplingInterval', { interval: 500 }, w()); await send('Profiler.start', {}, w()); });
+    const [a, b] = opt.profile.split(',').map(Number), game = method => p.send(...method, p.workers.at(-1));
+    at(a, async () => { await game(['Profiler.enable', {}]); await game(['Profiler.setSamplingInterval', { interval: 500 }]); await game(['Profiler.start', {}]); });
     at(b, async () => {
-      const p = (await send('Profiler.stop', {}, w())).profile, by = new Map(p.nodes.map(n => [n.id, n])), self = new Map();
+      const { profile } = await game(['Profiler.stop', {}]), names = new Map(profile.nodes.map(n => [n.id, n.callFrame.functionName || '?'])), self = new Map();
       let all = 0;
-      p.samples.forEach((n, i) => { const f = by.get(n).callFrame, k = f.functionName || '?', t = p.timeDeltas[i] / 1000; all += t; self.set(k, (self.get(k) || 0) + t); });
+      profile.samples.forEach((n, i) => { const t = profile.timeDeltas[i] / 1000; all += t; self.set(names.get(n), (self.get(names.get(n)) || 0) + t); });
       console.log(`profile, ${(all / 1000).toFixed(1)} s:\n` + [...self].sort((x, y) => y[1] - x[1]).slice(0, 40).map(([k, t]) => `  ${(t / all * 100).toFixed(1).padStart(5)}%  ${k.slice(0, 120)}`).join('\n'));
-      fs.writeFileSync(path.join(out, 'worker.cpuprofile'), JSON.stringify(p));
+      fs.writeFileSync(path.join(out, 'worker.cpuprofile'), JSON.stringify(profile));
     });
   }
-  while (Date.now() - t0 < seconds * 1000 && !await js('charlie.ended')) await wait(250);
-  await Promise.race([Promise.allSettled(jobs), wait(5000)]);
-  await shot('last');
-  const stats = await js('charlie.stats');
-  fs.writeFileSync(path.join(out, 'log.txt'), await js('charlie.log.join("\\n")'));
-  fs.writeFileSync(path.join(out, 'stats.json'), JSON.stringify(stats));
-  console.log('sound ' + JSON.stringify(await js('charlie.audio ? { state: charlie.audio.state, ring: [...charlie.ring], peak: (() => { const a = new Float32Array(2048); charlie.meter.getFloatTimeDomainData(a); return Math.max(...a.map(Math.abs)); })() } : null')));
-  for (const s of stats.filter((_, i) => i % Math.max(1, Math.ceil(stats.length / 30)) === 0))
-    console.log(`frame ${s.frame}: ${s.fps.toFixed(0)} fps, ${s.ms.toFixed(2)} ms (95% ${s.p95.toFixed(1)}, worst ${s.worst.toFixed(0)}), gl ${s.glMs.toFixed(2)}, sound ${s.audioMs.toFixed(2)}, gc ${s.gcMs.toFixed(1)}/${s.gcs}, ${s.draws.toFixed(0)} draws, ${s.sprites.toFixed(0)} sprites, textures ${s.textureMB.toFixed(0)}, heap ${s.heapMB.toFixed(0)}, wasm ${s.memoryMB.toFixed(0)} MB, ${s.requests} requests (${s.retries} again) ${s.fetchMB.toFixed(0)} MB ${s.fetchMs.toFixed(0)} ms`);
+  const from = await js('charlie.game ? charlie.game.trace.stats.length : 0');
+  await p.wait('charlie.ended', seconds * 1000).catch(() => { });
+  await Promise.race([Promise.allSettled(jobs), sleep(5000)]);
+  await p.shot(path.join(out, 'last.jpg'));
+  if (await js("charlie.reports.includes('error')")) process.exitCode = 1;
+  if (await js('!charlie.game')) return console.log('did not start: ' + await js('charlie.ended'));
+  const stats = await js('charlie.game.trace.stats.map(s => ({ ...s, frames: [...s.frames] }))'), frames = stats.slice(from).flatMap(s => s.frames);
+  if (!frames.length) return console.log('did not play: ' + await js('charlie.ended'));
+  const rows = Array.from({ length: frames.length / 7 }, (_, i) => frames.slice(i * 7, i * 7 + 7).map(v => +v.toFixed(3)));
+  fs.writeFileSync(path.join(out, 'log.txt'), await js('charlie.game.trace.log.join("\\n")'));
+  fs.writeFileSync(path.join(out, 'stats.json'), JSON.stringify(stats.map(({ frames, ...s }) => s)));
+  fs.writeFileSync(path.join(out, 'frames.json'), JSON.stringify(rows));
+  const { state, ring, peak } = await js(`(() => { const { gain, ring } = charlie.game.trace, a = new Float32Array(2048), m = new AnalyserNode(gain.context); gain.connect(m);
+    return new Promise(ok => setTimeout(() => { m.getFloatTimeDomainData(a); ok({ state: gain.context.state, ring: [...ring.ctl], peak: Math.max(...a.map(Math.abs)) }); }, 200)); })()`);
+  console.log(`sound ${state}, ${ring[0] - ring[1]} frames ahead, ${ring[3]} underruns, peak ${peak.toFixed(3)}`);
+  const last = stats.at(-1), mb = v => (v / 1048576).toFixed(0);
+  console.log(`${rows.length} pictures, ${last.draws.toFixed(0)} draws and ${last.sprites.toFixed(0)} sprites in the last second, textures ${mb(last.textures)} MB, heap ${mb(last.heap)} MB, memory ${mb(last.memory)} MB, ${last.reads} reads of ${mb(last.bytes)} MB`);
+  ['since the one before', 'in the game', 'WebGL', 'collecting', 'sound', 'uploads', 'files'].forEach((name, i) => {
+    const v = rows.map(r => r[i]).sort((a, b) => a - b), q = f => v[Math.min(v.length - 1, Math.floor(v.length * f))].toFixed(2).padStart(7);
+    console.log(`  ms ${name.padEnd(21)} p50 ${q(0.5)}  p95 ${q(0.95)}  p99 ${q(0.99)}  longest ${q(1)}  over 20: ${v.filter(x => x > 20).length}`);
+  });
   console.log('ended: ' + await js('charlie.ended'));
 }
-const limit = wait((seconds + 140) * 1000).then(() => { throw new Error('out of time'); });
-Promise.race([main(), limit]).catch(e => { console.error('failed: ' + e.message); process.exitCode = 1; }).finally(async () => {
-  try { await Promise.race([send('Browser.close'), wait(3000)]); } catch { }
-  edge.kill();
-  for (let i = 0; i < 30 && await fetch(`http://127.0.0.1:${PORT}/json/version`).then(() => 1, () => 0); i++) await wait(200);   // so that the next run finds the profile free
-  await wait(500);
+
+(async () => {
+  const browser = await open(out), limit = sleep((seconds + 140) * 1000).then(() => { throw new Error('out of time'); });
+  await Promise.race([play(browser), limit]).catch(e => { console.error('failed: ' + e.message); process.exitCode = 1; });
+  await browser.close();
   process.exit();
-});
+})();

@@ -15,7 +15,7 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_quit_requested")] internal static extern bool QuitRequested();
         [RuntimeImport("xna_frame_end")] internal static extern void FrameEnd(int frame);
         [RuntimeImport("xna_automation_lockstep")] internal static extern bool AutomationLockstep();
-        [RuntimeImport("xna_host_loop")] internal static extern bool HostLoop();
+        [RuntimeImport("xna_host_loop")] internal static extern int HostLoop();      // 0 = this program has a loop of its own
         [RuntimeImport("xna_log")] internal static extern void Log(string message);
         [RuntimeImport("xna_title_path")] internal static extern string TitlePath();
         [RuntimeImport("xna_save_path")] internal static extern string SavePath();
@@ -31,6 +31,7 @@ namespace Microsoft.Xna.Framework
         [RuntimeImport("xna_net_broadcast")] internal static extern void NetBroadcast(byte[] data, int length);
         [RuntimeImport("xna_net_receive")] internal static extern int NetReceive(byte[] buffer, out uint ip, out int port);
         [RuntimeImport("xna_net_player_name")] internal static extern string NetPlayerName();
+        [RuntimeImport("xna_net_wait")] internal static extern void NetWait(int us);      // a sleep, for loops that wait for the network inside a frame
 
         // ---- the files shared with CellLink (xna_celllink.c): a thread of its own reads and writes them
         [RuntimeImport("xna_celllink_status")] internal static extern void CellLinkStatus(byte[] text, int length);

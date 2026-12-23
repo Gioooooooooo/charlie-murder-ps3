@@ -4,7 +4,7 @@
 
 /* cmaudio_web.c: mixes until this much sound is waiting for the speakers */
 void cma_web_pump(int ahead_ms);
-/* cmgfx_web.c: time spent sending frames to WebGL since the last call */
-double cmgfx_web_submit_ms(void);
+/* cmgfx_web.c: time spent since the start on sending frames to WebGL, and textures */
+void cmgfx_web_ms(double* draw, double* upload);
 
 #endif

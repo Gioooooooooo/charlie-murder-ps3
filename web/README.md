@@ -1,25 +1,28 @@
 # Charlie Murder in a web browser
 
 The same C that cil2c makes for the PC and the PS3, compiled to WebAssembly with Emscripten, with WebGL 2 for the
-picture and an AudioWorklet for the sound. It plays locally: a small server on 127.0.0.1 hands your browser the
-module and the game's files.
+picture and an AudioWorklet for the sound. It plays in Chrome and Edge, in two ways:
 
-**The build is not for hosting.** `charlie.wasm` contains the game's code and the server's `/title` its files. Keep
-the output folder outside every repository (`build.py` refuses one inside) and never upload it.
+- **On this PC:** a small server on 127.0.0.1 hands your browser the scripts, the module and the game's files.
+- **On a website** such as CellLink's: the site serves five scripts, the *set*, which hold nothing of the game. The module
+  and the game's files stay in a folder on the player's PC, which the page reads after the player has picked it. There it can also play online.
+
+**A build is not for hosting.** `charlie.wasm` contains the game's code and the folder `title` its files. Keep the output
+outside every repository (`build.py` refuses a folder inside one) and never upload it. Only what `site.py` writes may be served.
 
 ## Build and play
 
-Needed: Python 3, the .NET 9 SDK, Emscripten (tested with 7.0.5; `EMSDK_DIR` names the folder that holds `install/`
+Needed: Python 3.11 or newer, the .NET 9 SDK, Emscripten (tested with 7.0.5; `EMSDK_DIR` names the folder that holds `install/`
 and `emscripten_config`), and the inputs of the PC build ([docs/BOOT.md](../docs/BOOT.md)): the carved `game.exe`, the
-extracted package and the converted content.
+extracted package and the converted content. `site.py` and the tests also need Node 22 or newer.
 
 ```powershell
 python web/build.py <game.exe> <build folder>
 python web/serve.py <build folder> <extracted package> <converted content>
 ```
 
-Then open http://127.0.0.1:8362/ in Edge or Chrome. The first visit loads about 170 MB before the first picture. The
-page remembers which files those were and fetches them side by side on later visits.
+Then open http://127.0.0.1:8362/ in Edge or Chrome. About 400 MB are read while the logos play. A player's folder that is dropped
+on the page plays from there instead.
 
 | Pad | Key | Pad | Key |
 | --- | --- | --- | --- |
@@ -28,64 +31,105 @@ page remembers which files those were and fetches them side by side on later vis
 | A, B, X, Y | Z or Space, X, C, V | D-pad (and left stick) | Arrows |
 | LB, RB | Q, E | LT, RT | 1, 3 |
 
-F or a double click is full screen. Gamepads work too, up to four; the keyboard plays as pad 1. Browsers start sound
-only after a key or a click, so with a gamepad alone the page may ask for one.
+F or a double click is full screen; there Esc leaves it, and Backspace is Back. Gamepads work too. Keys and gamepads all play player 1,
+the only one this port has a profile for. Browsers start sound only after a key or a click, so with a gamepad alone the page may ask for one.
 
 Saves are kept by the browser (IndexedDB) for this address. Clearing the site's data deletes them.
 
 `build.py --stage managed,c,wasm` picks stages, `--jobs` the parallel compiles, and `--quick` links in seconds without
 the final optimiser, for development.
 
+## For a website
+
+```powershell
+python web/site.py <folder for the scripts> <build folder>
+```
+
+writes the set `charlie-1`: `start.js`, `loader.js`, `worker.js`, `files.js` and `worklet.js`. They work with everybody's build:
+`loader.js` comes out of the build, but the same for each (not with `--quick`). `start.js` begins with what the page has to hand it, what it reports, and
+the lists `needs` that a module has to match. The set's number rises when those lists or the shared memory between the scripts and the
+module change; players then build again. The scripts need no `eval` and no network, and the page needs the headers that `serve.py` sends (shared memory).
+A script that can't be loaded is asked for once more after 2 s, because a website that is asked for too much turns some requests away.
+
+The player's folder: `charlie.wasm`, `title/` with the files of `title_files()` in `serve.py`, and `celllink-web.json`: the manifest in `serve.py`.
+CellLink's website also wants `protocol` (`CMN3`), `wasm.sha256` and a SHA-256 as the third entry of each file in it (of a file over 64 MB:
+the SHA-256 of the joined raw SHA-256 values of its 64 MB pieces). Every effect in `Content/fx` needs its `.glsl` and `.params`; without them
+the game plays with wrong colours and says nothing.
+
 ## How it works
 
 | File | Part |
 | --- | --- |
-| `cmgfx_web.c` | the `cmgfx` graphics interface on WebGL 2. Draws go into a list; a frame's vertices are uploaded once. DXT textures go to the GPU as they are, so the browser must have S3TC |
-| `cmaudio_web.c` | mixes with the shared `cmaudio.c` into a ring in shared memory |
-| `charlie_web.c` | the frame call, statistics and pads; network play is stubbed out |
+| `start.js` | the page's side: saves, sound, keys and gamepads, starting and ending |
 | `worker.js` | runs the game in a worker that owns the canvas, one call a display frame |
-| `files.js` | the title folder as a read-only file system over HTTP; big sound banks are read in blocks, with read-ahead |
-| `page.js`, `worklet.js` | keys, gamepads, and playing the ring |
+| `files.js` | the title folder as a read-only file system over the player's folder (or HTTP), and the saves |
+| `cmgfx_web.c` | the `cmgfx` graphics interface on WebGL 2. Draws go into a list; a frame's vertices are uploaded once. DXT textures go to the GPU as they are, so the browser must have S3TC |
+| `cmaudio_web.c`, `worklet.js` | mixes with the shared `cmaudio.c` into a ring in shared memory; plays the ring |
+| `net_web.c` | network play: packets and texts go through a block of shared memory to the website's own worker, which talks to its server and relay |
+| `charlie_web.c` | the frame call, statistics and the pad |
+| `index.html`, `page.js`, `page.css`, `serve.py` | the page and the server for this PC |
 
 - **The game's loop belongs to the browser.** `Game.Run` returns after starting up (`xna_host_loop`), and
-  `Game.HostFrame` runs one turn of the loop.
+  `Game.HostFrame` runs one turn of the loop. A display within 1 % of 60 or 120 Hz gets one update for every picture or every
+  second one; on any other the clock decides, so that the game is never too fast. In a hidden tab the browser asks for no pictures,
+  so the worker goes by the clock and draws nothing: the others in an online game notice nothing.
+- **No long frames in play.** What the game would read, compile or collect in a fight happens earlier: every file up to 3 MB is
+  read while the logos play, the long functions are called once before the start, because a browser compiles them at their first call
+  (`cil2c --warm-up`), each shader draws a dot when it is loaded, and garbage is collected in the frame that has just loaded a level.
 - **Garbage is collected between frames.** WebAssembly hides local variables from the program, so the stack cannot be
   scanned. `cil_gc_collect` only makes a note, and `cil_gc_safepoint` collects when no managed code is running.
-- **One thread.** The sound streams that have a thread of their own elsewhere are read by `cma_stream_poll`.
+- **One thread.** The sound streams that have a thread of their own elsewhere are read by `cma_stream_poll`. When a level loads in
+  an online game, the game waits for the others inside one frame, for up to 20 s: sound goes on, the picture stands still.
 - **Exceptions** are setjmp/longjmp, on WebAssembly's own exception handling.
+- **Saves** live in memory while the game runs. Each file goes to the browser's storage as soon as the game has closed it, up to 16 MB
+  for an account: the module comes from the player's folder, and must not be able to fill the space that all accounts share.
 
 ## Testing
 
-`tests/play.js` runs the page in a headless Edge with its own profile, presses keys or a made-up gamepad's buttons, and
-writes pictures, the log and frame times to a folder (which then holds game pictures: keep it out of repositories).
+```powershell
+node web/tests/test_start.js
+node web/tests/test_set.js <build folder> <extracted package> <converted content>
+node web/tests/test_online.js <build folder> <extracted package> <converted content> <CellLink's server folder>
+```
+
+The first needs no game: it checks what the website relies on in `start.js`. The others run the real game in Node, without picture and sound: one
+from a player's folder to a level, its saves, stopping, a script that is turned away, damaged files, a lack of memory, a hidden tab and displays
+of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
+repository.
+
+With `serve.py` running, `tests/test_browser.js <output folder> [<player's folder>]` checks a level with its sound, the saves, stopping, a hidden
+tab, a second tab, a lost graphics card and scripts that are turned away in a headless Edge, and `tests/play.js` plays: it presses keys or a made-up
+gamepad's buttons, and writes pictures, the log and every frame's times. Both leave pictures of the game in the output folder: keep it out of repositories.
 
 ```powershell
 node web/tests/play.js <output folder> --from 1200 --seconds 40 --shots 2,10,30 --keys "0.5:Enter;4:KeyZ;7:KeyZ;10:KeyZ;13:KeyZ"
 ```
 
-The settings of [`xna_native.h`](../xna/native/xna_native.h) work in the address (`?CM_INPUT=...`) and with `--env`.
+The settings of [`xna_native.h`](../xna/native/xna_native.h) work in the address (`?CM_INPUT=...`) and with `--env`, on this PC only
+(but not `CM_SHOTS`, whose place `--shots` takes, `CM_VRAM_LIMIT` and `CM_AUDIO_DEVICE`).
 `CM_NOVSYNC=1` with `CM_LOCKSTEP=1` runs as fast as it can.
 
 ## Results
 
-2026-12-23, i5-1235U with Intel integrated graphics, Edge and the desktop app's Chromium, other programs running.
+2026-12-23, laptop with a Ryzen 7 PRO 6850U (Radeon 680M), Chromium on Linux at 60 Hz, 1280x720, a scripted fight. The time from one picture to
+the next, in ms, over 30 s each:
 
-| Scripted play at the display's 60 Hz | Average fps | Game's work a frame | Longest frames |
-| --- | --- | --- | --- |
-| Logos | 60.0 | 0.2 ms | 4 ms |
-| Title, menus, character select | 57.1 | 2.3 ms | 681 ms (the level loads), 35 ms |
-| Hell level and cutscene | 58.9 | 0.9 ms | 27 ms; in one second the browser asked for only 2 pictures |
-| Street level, up to 178 draws | 60.0 | 1.1 ms | 15 ms |
+| | Average fps | p50 | p95 | p99 | Longest |
+| --- | --- | --- | --- | --- | --- |
+| Hell level | 60.0 | 16.66 | 16.73 | 16.75 | 16.9 |
+| Street level | 60.0 | 16.66 | 16.73 | 16.75 | 16.8 |
+| Street level, later | 60.0 | 16.66 | 16.73 | 16.75 | 16.9 |
 
-- Without the display's limit the same input averaged about 380 fps over 24,800 frames, most of it on the street level.
-  In that mode most seconds have a frame of 50 to 300 ms, probably the graphics queue; the limited runs do not.
-- Sound: 127 s of that play mixed with 0 underruns.
+- The game's own work in a picture: 1.0 ms, p99 1.5 ms, longest 5 ms. A level loads in one black picture of 0.2 s.
+- Sound: 148 s of that play mixed with 0 underruns. In a hidden tab the game kept 60.00 updates a second.
 - Checked by pictures: title, main menu, character select, hell level, street level. Keys and a made-up gamepad both
   play. Saves were there again after a restart of the browser.
-- The PC build with the shared changes plays the same input; the 38 cil2c tests pass; the shared C files compile for
+- On Windows this version has not been measured; an older one ran there at 57 to 60 fps (i5-1235U with Intel graphics, Edge).
+- The PC build with the shared changes plays the same input; the 38 cil2c tests and the 133 network tests pass; the shared C files compile for
   the PS3 (not linked or run there).
 
 ## Not there
 
-- Network play: Xbox LIVE Match cannot connect.
+- Network play on this PC's own page: Xbox LIVE Match fails there with the game's own message, because it goes through a website's connection.
+- Other copies in the same house are found through the website too, not by a search in the local network.
 - Firefox and Safari have not been tried.

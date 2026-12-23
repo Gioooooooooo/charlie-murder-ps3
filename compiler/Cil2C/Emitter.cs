@@ -126,6 +126,8 @@ public sealed partial class Compiler
             else o.Append($"static uint8_t cc_{mt};\nstatic void ccr_{mt}(void);\n");
         }
 
+        if (WarmUp >= 0) o.Append(Split ? "extern uint8_t cil_warming;\n" : "static uint8_t cil_warming;\n");
+
         o.Append("\n/* ---- string literals (static objects; CIL_GC_PERMANENT) ---- */\n");
         if (Split) d.Append("\n/* ---- string literals (static objects; CIL_GC_PERMANENT) ---- */\n");
         string tdString = "td_" + Mangle.Type(TString);
@@ -218,6 +220,20 @@ public sealed partial class Compiler
                 d.Append($"    else cil_throw(glue_type_init({CStr(ClrName(t))}, f.exc));\n}}\n");
             }
             d.Append('\n');
+        }
+
+        if (WarmUp >= 0)
+        {
+            d.Append("/* ---- the long methods, called once before the program starts (--warm-up) ---- */\n");
+            if (Split) d.Append("uint8_t cil_warming;\n");
+            d.Append("static void cil_warm_up(void)\n{\n    cil_warming = 1;\n");
+            foreach (var m in Warmed)
+            {
+                var zeros = m.Sig.ParameterTypes.Select(Zero).ToList();
+                if (m.Sig.Header.IsInstance) zeros.Insert(0, "0");
+                d.Append($"    {MethodName(m)}({string.Join(", ", zeros)});\n");
+            }
+            d.Append("    cil_warming = 0;\n}\n\n");
         }
 
         EmitTypeDescriptors(d);
@@ -396,6 +412,7 @@ public sealed partial class Compiler
         o.Append("    cil_platform_set_args(argc, argv);\n");
         o.Append("    cil_rt_init((void*)&stack_base);\n");
         o.Append($"    cil_gc_set_roots(cil_ref_roots, {refRoots.Count}, cil_vt_roots, {vtRoots.Count});\n");
+        if (WarmUp >= 0) o.Append("    cil_warm_up();\n");
         string call = MethodName(Entry) + "(";
         if (Entry.Sig.ParameterTypes.Length == 1)
         {

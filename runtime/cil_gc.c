@@ -42,10 +42,8 @@ static size_t g_n_extra;
 static void** g_mark_stack;
 static size_t g_mark_top, g_mark_cap;
 
-#if !defined(__EMSCRIPTEN__)
 static cil_gchdr** g_sorted;           /* objects sorted by address, rebuilt per collection */
 static uintptr_t g_heap_lo, g_heap_hi;
-#endif
 
 static size_t g_collections, g_freed_objects, g_freed_bytes;
 
@@ -94,8 +92,8 @@ void* cil_gc_alloc(const cil_type* t, size_t size)
         if (!h) {
             /* A size nobody can serve (a length from a damaged file or packet) is an error of the
                caller, as in .NET. When even small objects do not fit, nothing can go on. */
-            if (size >= CIL_GC_LARGE) cil_throw_kind(CIL_EX_OUTOFMEMORY);
             fputs("cil gc: out of memory\n", stderr);
+            if (size >= CIL_GC_LARGE) cil_throw_kind(CIL_EX_OUTOFMEMORY);
             abort();
         }
     }
@@ -182,7 +180,6 @@ static void scan_object(cil_object* o)
     }
 }
 
-#if !defined(__EMSCRIPTEN__)
 static int cmp_hdr(const void* a, const void* b)
 {
     uintptr_t x = (uintptr_t)*(cil_gchdr* const*)a, y = (uintptr_t)*(cil_gchdr* const*)b;
@@ -213,45 +210,38 @@ static CIL_NO_ASAN void scan_range(const char* lo, const char* hi)
         mark_conservative((uintptr_t)*(void* const*)p);
 }
 
-#endif
-
+/* regs: the registers on the stack; NULL: no stack to scan (web) */
 static CIL_NOINLINE void collect_inner(void* regs)
 {
-#if !defined(__EMSCRIPTEN__)
     void* here = NULL;
     char* sp = (char*)&here;
-#endif
     cil_gchdr* h;
     cil_gchdr** link;
     size_t i, live = 0;
 
-#if !defined(__EMSCRIPTEN__)
-    /* sorted object table for the conservative lookup */
-    g_sorted = (cil_gchdr**)malloc((g_count ? g_count : 1) * sizeof(cil_gchdr*));
-    if (!g_sorted) { fputs("cil gc: out of memory (object table)\n", stderr); abort(); }
-    for (i = 0, h = g_objects; h; h = h->next) g_sorted[i++] = h;
-    qsort(g_sorted, g_count, sizeof(cil_gchdr*), cmp_hdr);
-    if (g_count) {
-        g_heap_lo = (uintptr_t)(g_sorted[0] + 1);
-        g_heap_hi = (uintptr_t)(g_sorted[g_count - 1] + 1) + GC_SIZE(g_sorted[g_count - 1]);
-    } else {
-        g_heap_lo = g_heap_hi = 0;
+    if (regs) {
+        /* sorted object table for the conservative lookup */
+        g_sorted = (cil_gchdr**)malloc((g_count ? g_count : 1) * sizeof(cil_gchdr*));
+        if (!g_sorted) { fputs("cil gc: out of memory (object table)\n", stderr); abort(); }
+        for (i = 0, h = g_objects; h; h = h->next) g_sorted[i++] = h;
+        qsort(g_sorted, g_count, sizeof(cil_gchdr*), cmp_hdr);
+        if (g_count) {
+            g_heap_lo = (uintptr_t)(g_sorted[0] + 1);
+            g_heap_hi = (uintptr_t)(g_sorted[g_count - 1] + 1) + GC_SIZE(g_sorted[g_count - 1]);
+        } else {
+            g_heap_lo = g_heap_hi = 0;
+        }
     }
-#endif
 
     /* roots */
     for (i = 0; i < g_n_ref_roots; i++) mark(*g_ref_roots[i]);
     for (i = 0; i < g_n_vt_roots; i++) mark_value((const char*)g_vt_roots[i].addr, g_vt_roots[i].type);
     for (i = 0; i < g_n_extra; i++) mark(*g_extra_roots[i]);
-#if !defined(__EMSCRIPTEN__)
     if ((char*)regs < sp) sp = (char*)regs;
-    if (g_stack_base) {
+    if (regs && g_stack_base) {
         if (sp < g_stack_base) scan_range(sp, g_stack_base + sizeof(void*));
         else scan_range(g_stack_base, sp);          /* upward-growing stack */
     }
-#else
-    (void)regs;
-#endif
 
     /* trace */
     while (g_mark_top) scan_object((cil_object*)g_mark_stack[--g_mark_top]);
@@ -271,10 +261,8 @@ static CIL_NOINLINE void collect_inner(void* regs)
             free(h);
         }
     }
-#if !defined(__EMSCRIPTEN__)
     free(g_sorted);
     g_sorted = NULL;
-#endif
 
     g_live_bytes = live;
     g_since = 0;

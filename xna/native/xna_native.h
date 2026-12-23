@@ -1,14 +1,16 @@
 /*
  * xna_native.h - C side of the XNA layer's [RuntimeImport] methods (xna/Xna/Native.cs).
  *
- * One implementation (xna_native.c) for both targets: graphics go to cmgfx (RSX on the PS3,
- * OpenGL on the PC), pads to ioPad (PS3) or XInput + keyboard (PC), files through the cil2c
- * runtime's root folder (runtime/cil_io.c). Parameter types follow docs/COMPILER.md
- * ("Binding C# to C"): bool -> uint8_t, string -> cil_string*, arrays -> cil_array*,
- * IntPtr -> intptr_t, out T -> T*.
+ * One implementation (xna_native.c) for all targets: graphics go to cmgfx (RSX on the PS3,
+ * OpenGL on the PC, WebGL in a browser), pads to ioPad (PS3), XInput + keyboard (PC) or
+ * web/charlie_web.c (browser), files through the cil2c runtime's root folder
+ * (runtime/cil_io.c). Parameter types follow docs/COMPILER.md ("Binding C# to C"):
+ * bool -> uint8_t, string -> cil_string*, arrays -> cil_array*, IntPtr -> intptr_t,
+ * out T -> T*.
  *
- * Test automation (both targets), read from <title>/cm_autotest.txt (key=value lines) and,
- * on the PC, from environment variables of the same name in upper case with a CM_ prefix:
+ * Test automation (all targets), read from <title>/cm_autotest.txt (key=value lines) and, on
+ * the PC and in a browser, from environment variables of the same name in upper case with a
+ * CM_ prefix:
  *   shots=60,600,1200    frames whose presented image is saved as <title>/shots/shot_NNNNN.bmp
  *   exit=1800            leave the game loop after that frame
  *   input=600-605:START;900-910:A+LEFT   buttons held on pad 0 during frame ranges
@@ -39,7 +41,7 @@ void xna_sleep_us(int32_t us);
 uint8_t xna_quit_requested(void);
 void xna_frame_end(int32_t frame);
 uint8_t xna_automation_lockstep(void);
-uint8_t xna_host_loop(void);      /* 1: a browser calls the frames, Game.Run returns (web/) */
+int32_t xna_host_loop(void);      /* a browser calls the frames, and Game.Run returns (web/): 1 at the display's rate, 2 by the clock */
 void xna_log(cil_string* message);
 cil_string* xna_title_path(void);
 cil_string* xna_save_path(void);
@@ -79,6 +81,7 @@ int32_t xna_pad_get(int32_t index, uint32_t* buttons, float* lx, float* ly, floa
 #if defined(__EMSCRIPTEN__)
 /* web/charlie_web.c: keyboard and gamepads as the page sees them; 1 = connected */
 int xna_web_pad(int32_t index, uint32_t* buttons, float* axes);
+int cmgfx_web_hidden(void);       /* the tab: nothing is drawn */
 #endif
 void xna_pad_vibrate(int32_t index, float left, float right);
 
@@ -92,5 +95,6 @@ void xna_net_send(uint32_t ip, int32_t port, cil_array* data, int32_t len);
 void xna_net_broadcast(cil_array* data, int32_t len);
 int32_t xna_net_receive(cil_array* buf, uint32_t* ip, int32_t* port);
 cil_string* xna_net_player_name(void);
+void xna_net_wait(int32_t us);
 
 #endif /* XNA_NATIVE_H */

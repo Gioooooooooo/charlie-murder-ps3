@@ -15,6 +15,9 @@ usage: cil2c -o <out.c> <program.dll> [<library.dll> ...] <corlib.dll>
   --split <n>          write <out>.h, <out>_data.c and n files <out>_NN.c with the method bodies
                        instead of one file (-o names the base path, without .c), so the C compiler
                        can build them in parallel
+  --warm-up <n>        call every method with more than n characters of C once before the program
+                       starts; it returns at once. For a browser, which compiles a function at its
+                       first call: the long ones would hold up a frame
 
   The first assembly must have an entry point. All assemblies are compiled as one
   program; type references are resolved by name across all of them, so the
@@ -25,7 +28,7 @@ usage: cil2c -o <out.c> <program.dll> [<library.dll> ...] <corlib.dll>
     {
         string output = null, md = null;
         bool linkReport = false;
-        int split = 0;
+        int split = 0, warmUp = -1;
         var includes = new List<string>();
         var inputs = new List<string>();
         for (int i = 0; i < argv.Length; i++)
@@ -35,6 +38,7 @@ usage: cil2c -o <out.c> <program.dll> [<library.dll> ...] <corlib.dll>
             else if (argv[i] == "--link-report") linkReport = true;
             else if (argv[i] == "--include" && i + 1 < argv.Length) includes.Add(argv[++i]);
             else if (argv[i] == "--split" && i + 1 < argv.Length) split = int.Parse(argv[++i]);
+            else if (argv[i] == "--warm-up" && i + 1 < argv.Length) warmUp = int.Parse(argv[++i]);
             else if (argv[i] is "-h" or "--help") { Console.WriteLine(Usage); return 0; }
             else inputs.Add(argv[i]);
         }
@@ -53,6 +57,7 @@ usage: cil2c -o <out.c> <program.dll> [<library.dll> ...] <corlib.dll>
             var c = new Compiler(ts);
             c.ExtraIncludes.AddRange(includes);
             c.Split = split > 0;
+            c.WarmUp = warmUp;
             c.Run();
             if (split > 0)
             {

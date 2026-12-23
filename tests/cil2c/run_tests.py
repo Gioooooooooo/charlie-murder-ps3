@@ -168,7 +168,8 @@ def one(ctx, src, cfg):
     # 3. cil2c
     t2 = time.time()
     cfile = d / f"{name}.c"
-    rc, o, e = run(["dotnet", str(ctx.cil2c), "-o", str(cfile), str(dll), str(ctx.corlib)], timeout=300)
+    warm = ["--warm-up", "0"] if cfg == "debug" else []      # every method called once before the start: must change nothing
+    rc, o, e = run(["dotnet", str(ctx.cil2c), "-o", str(cfile), *warm, str(dll), str(ctx.corlib)], timeout=300)
     if rc != 0:
         res.update(stage="cil2c", detail=(o + e)[-3000:])
         return res

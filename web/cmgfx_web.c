@@ -7,7 +7,7 @@
  *     goes through two more layers, and many small vertex uploads are the slowest of them.
  *   - DXT textures go to the GPU as they are in the file (WEBGL_compressed_texture_s3tc). All of the
  *     game's files are DXT with multiples of 4 as sizes; the few A8R8G8B8 ones are converted.
- *   - The effects' GLSL 1.20 becomes GLSL ES 3.00 by replacing words (es_source).
+ *   - The effects' GLSL 1.20 becomes GLSL ES 3.00 by three macros (fs_head).
  *   - Without a WebGL context (Node) everything is accepted and nothing drawn.
  */
 #include <emscripten.h>
@@ -66,8 +66,9 @@ typedef struct { state s; int clear; uint32_t color, first, count; } cmd;   /* f
 
 static struct {
     int ready, gl;
-    uint32_t bb_w, bb_h, target_w, target_h;
-    cmgfx_texture *bb, *target;
+    int warm;                      /* the list holds the dots of warm_up: drawn in a hidden tab too */
+    uint32_t bb_w, bb_h;
+    cmgfx_texture *bb, *target, *dot;
     int32_t vp[4];
     blend b;
     struct { sampler_key k; float bias; } sampler[UNITS];
@@ -75,7 +76,7 @@ static struct {
     cmgfx_program *program;
     cmgfx_program def;
     GLuint vs, vao, vbo, ibo;
-    uint32_t ibo_quads, vbo_bytes;
+    uint32_t ibo_quads;
     struct { sampler_key k; GLuint id; } samplers[MAX_SAMPLERS];
     int nsamplers;
     float aniso;
@@ -85,7 +86,7 @@ static struct {
     cmgfx_texture *run_tex;
     uint32_t run_first;
     cmgfx_stats stats;
-    double submit_ms;
+    double draw_ms, upload_ms;
 } G;
 
 /* the frame being recorded */
@@ -109,13 +110,12 @@ static void LOG(const char *fmt, ...)
     if (log_fn) log_fn(buf); else fputs(buf, stdout);
 }
 
+static void *must(void *p) { if (!p) { LOG("out of memory\n"); abort(); } return p; }
 static void *grow(void *p, uint32_t *cap, uint32_t need, size_t size)
 {
     if (need <= *cap) return p;
     while (*cap < need) *cap = *cap ? *cap * 2 : 1024;
-    p = realloc(p, *cap * size);
-    if (!p) { LOG("out of memory\n"); abort(); }
-    return p;
+    return must(realloc(p, *cap * size));
 }
 static int put_floats(const float *f, int n)
 {
@@ -130,23 +130,18 @@ static int put_floats(const float *f, int n)
 
 /* ---- context ------------------------------------------------------------------------ */
 
-/* 0: no WebGL here (Node). 1: a context; 2: with S3TC. Module.canvas is the worker's OffscreenCanvas. */
+/* Takes the context that web/worker.js has made on its canvas. 0: there is none (Node). */
 EM_JS(int, web_gl_open, (int w, int h), {
-    if (!Module["canvas"]) return 0;
     var c = Module["canvas"];
+    if (!c) return 0;
     c.width = w; c.height = h;
-    var id = GL.createContext(c, { majorVersion: 2, minorVersion: 0, alpha: false, depth: false, stencil: false, antialias: false,
-        premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "high-performance" });
-    if (!id) return 0;
-    GL.makeContextCurrent(id);
-    var gl = GL.currentContext.GLctx;
-    var s3 = gl.getExtension("WEBGL_compressed_texture_s3tc");
-    gl.getExtension("EXT_texture_filter_anisotropic");
-    var d = gl.getExtension("WEBGL_debug_renderer_info");
-    Module["glRenderer"] = d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : "";
-    return s3 ? 2 : 1;
+    GL.makeContextCurrent(GL.createContext(c, { majorVersion: 2 }));
+    return 1;
 })
-EM_JS(void, web_gl_renderer, (char *out, int n), { stringToUTF8(Module["glRenderer"] || "", out, n); })
+/* two words that the page can change while a frame runs (web/start.js) */
+enum { WEB_STOP, WEB_HIDDEN };
+EM_JS(int, web_word, (int i), { return Module["ctl"] ? Atomics.load(Module["ctl"], i) : 0; })
+int cmgfx_web_hidden(void) { return web_word(WEB_HIDDEN); }
 
 /* ---- shaders ------------------------------------------------------------------------- */
 
@@ -160,43 +155,26 @@ static const char *vs_src =
     "  gl_Position = vec4(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p), dot(rows[3], p));\n"
     "  v_tex = a_tex; v_color = a_color;\n"
     "}\n";
+/* the effects are GLSL 1.20 */
+static const char *fs_head =
+    "#version 300 es\n"
+    "precision highp float; precision highp int; precision highp sampler2D;\n"
+    "out vec4 fragColor;\n"
+    "#define varying in\n"
+    "#define texture2D texture\n"
+    "#define gl_FragColor fragColor\n";
 static const char *default_fs =
-    "#version 120\n"
     "uniform sampler2D tex0;\n"
     "varying vec2 v_tex; varying vec4 v_color;\n"
     "void main() { gl_FragColor = texture2D(tex0, v_tex) * v_color; }\n";
 
-static int word_char(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
-
-/* GLSL 1.20 fragment shader -> GLSL ES 3.00 */
-static char *es_source(const char *s, int len)
+static GLuint compile(GLenum type, const char *head, const char *src, int len)
 {
-    static const char head[] = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nout vec4 fragColor;\n";
-    static const char *const words[][2] = { { "varying", "in" }, { "texture2D", "texture" }, { "gl_FragColor", "fragColor" } };
-    char *out = malloc(sizeof(head) + (size_t)len + 1), *o = out;
-    int i = 0, k;
-    if (!out) return NULL;
-    memcpy(o, head, sizeof(head) - 1);
-    o += sizeof(head) - 1;
-    if (len > 8 && !memcmp(s, "#version", 8)) while (i < len && s[i] != '\n') i++;
-    while (i < len) {
-        int n = 0;
-        if (!word_char(s[i])) { *o++ = s[i++]; continue; }
-        while (i + n < len && word_char(s[i + n])) n++;
-        for (k = 0; k < 3; k++) if ((int)strlen(words[k][0]) == n && !memcmp(s + i, words[k][0], (size_t)n)) break;
-        if (k < 3) { size_t m = strlen(words[k][1]); memcpy(o, words[k][1], m); o += m; }   /* never longer than the old word */
-        else { memcpy(o, s + i, (size_t)n); o += n; }
-        i += n;
-    }
-    *o = 0;
-    return out;
-}
-
-static GLuint compile(GLenum type, const char *src)
-{
+    const char *const parts[2] = { head, src };
+    const GLint lens[2] = { (GLint)strlen(head), len };
     GLuint s = glCreateShader(type);
     GLint ok = 0;
-    glShaderSource(s, 1, &src, NULL);
+    glShaderSource(s, 2, parts, lens);
     glCompileShader(s);
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -218,7 +196,6 @@ static void add_sampler(cmgfx_program *p, const char *name, int unit)
 
 static int program_build(cmgfx_program *p, const char *src, int len)
 {
-    char *es;
     GLuint fs;
     GLint ok = 0;
     int i, tex0 = 0;
@@ -235,9 +212,8 @@ static int program_build(cmgfx_program *p, const char *src, int len)
     }
     if (!tex0 && p->nsamplers < UNITS) add_sampler(p, "tex0", 0);
     if (!G.gl) return CMGFX_OK;
-    es = es_source(src, len);
-    fs = es ? compile(GL_FRAGMENT_SHADER, es) : 0;
-    free(es);
+    if (len > 8 && !memcmp(src, "#version", 8)) while (len && *src != '\n') { src++; len--; }
+    fs = compile(GL_FRAGMENT_SHADER, fs_head, src, len);
     if (!fs) return CMGFX_ERR_FORMAT;
     p->prog = glCreateProgram();
     glAttachShader(p->prog, G.vs);
@@ -298,30 +274,36 @@ static uint32_t swizzle_index(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 cmgfx_texture *cmgfx_texture_create_raw(uint32_t width, uint32_t height, uint32_t levels, uint32_t gcm_format, uint32_t pitch,
                                         uint32_t remap, const void *data, uint32_t size, int *err)
 {
-    uint32_t base = gcm_format & ~0x60u, need = 0, i, x, y;
+    uint32_t base = gcm_format & ~0x60u, i, x, y;
+    uint64_t need = 0;
     int swz = !(gcm_format & 0x20), dxt = base >= 0x86 && base <= 0x88, e = CMGFX_OK;
+    const uint32_t row0 = dxt ? (width + 3) / 4 * (base == 0x86 ? 8 : 16) : width * 4;
     const uint8_t *src = data;
     uint8_t *tmp = NULL;
     cmgfx_texture *t = NULL;
+    double t0 = emscripten_get_now();
     if (!G.ready) e = CMGFX_ERR_STATE;
     else if (!data || !width || !height || width > 4096 || height > 4096 || !levels || levels > 13 || (!dxt && base != 0x85) ||
-             (swz && (dxt || pitch)) || (!swz && !pitch) || remap != 0xAAE4 || (dxt && ((width | height) & 3))) {
+             (swz && (dxt || pitch || (width & (width - 1)) || (height & (height - 1)))) || (!swz && pitch < row0) || remap != 0xAAE4 || (dxt && ((width | height) & 3))) {
         LOG("texture %ux%u format 0x%x remap 0x%x is not supported\n", width, height, gcm_format, remap);
         e = CMGFX_ERR_FORMAT;
     } else {
         for (i = 0; i < levels; i++) {
             uint32_t w = width >> i ? width >> i : 1, h = height >> i ? height >> i : 1;
-            need += swz ? w * h * 4 : pitch * (dxt ? (h + 3) / 4 : h);
+            need += swz ? w * h * 4 : (uint64_t)pitch * (dxt ? (h + 3) / 4 : h);
         }
         if (size < need) e = CMGFX_ERR_FORMAT;
     }
-    if (e == CMGFX_OK && !(t = tex_new(width, height, levels, gcm_format, dxt ? DXT1 + (base - 0x86) : GL_RGBA8))) e = CMGFX_ERR_NOMEM;
+    if (e == CMGFX_OK && (!(tmp = malloc(dxt ? (size_t)need : (size_t)width * height * 4)) ||
+                          !(t = tex_new(width, height, levels, gcm_format, dxt ? DXT1 + (base - 0x86) : GL_RGBA8)))) {
+        LOG("out of memory for a texture %ux%u\n", width, height);     /* the game makes room and tries again */
+        e = CMGFX_ERR_NOMEM;
+    }
     if (err) *err = e;
-    if (e != CMGFX_OK) return NULL;
-    t->bytes = need;
-    G.stats.local_bytes_in_use += need;
-    if (!G.gl) return t;
-    tmp = malloc((size_t)width * height * 4);
+    if (e != CMGFX_OK) { free(tmp); return NULL; }
+    t->bytes = (uint32_t)need;
+    G.stats.local_bytes_in_use += t->bytes;
+    if (!G.gl) { free(tmp); return t; }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     for (i = 0; i < levels; i++) {
         uint32_t w = width >> i ? width >> i : 1, h = height >> i ? height >> i : 1;
@@ -345,6 +327,7 @@ cmgfx_texture *cmgfx_texture_create_raw(uint32_t width, uint32_t height, uint32_
         }
     }
     free(tmp);
+    G.upload_ms += emscripten_get_now() - t0;
     return t;
 }
 
@@ -389,7 +372,8 @@ void cmgfx_texture_destroy(cmgfx_texture *t)
 {
     int i;
     if (!tex_valid(t) || t == G.bb) return;
-    if (t == G.run_tex) { end_run(); G.run_tex = NULL; }
+    end_run();                                      /* its sprites may use this texture, in any unit */
+    if (t == G.run_tex) G.run_tex = NULL;
     if (t == G.target) { cmgfx_sprite_end(); cmgfx_set_render_target(NULL); }
     for (i = 0; i < UNITS; i++) if (G.textures[i] == t) G.textures[i] = NULL;
     if (t->fbo) { submit(); glDeleteFramebuffers(1, &t->fbo); }
@@ -529,71 +513,78 @@ static void set_mask(uint32_t *now, uint32_t want)
     *now = want;
 }
 
-static void submit(void)
+static void draw(void)
 {
-    double t0 = emscripten_get_now();
     uint32_t i, u, quads = F.nv / 4, mask = ~0u;
     const state *s, *l = NULL;       /* l: the state GL is in */
     GLuint tex[UNITS] = { 0 }, smp[UNITS] = { 0 };
     const cmgfx_program *prog = NULL;
     const blend *b = NULL;
     int rows = -1;
+    if (quads > G.ibo_quads) {
+        uint32_t n = G.ibo_quads ? G.ibo_quads : 4096, *ix;
+        while (n < quads) n *= 2;
+        ix = must(malloc(n * 24));
+        for (i = 0; i < n; i++) {
+            uint32_t v = i * 4, *q = ix + i * 6;
+            q[0] = v; q[1] = v + 1; q[2] = v + 2; q[3] = v; q[4] = v + 2; q[5] = v + 3;
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, G.ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, n * 24, ix, GL_STATIC_DRAW);
+        free(ix);
+        G.ibo_quads = n;
+    }
+    if (F.nv) glBufferData(GL_ARRAY_BUFFER, F.nv * sizeof(vertex), F.v, GL_STREAM_DRAW);
+    for (i = 0; i < F.nc; i++) {
+        const cmd *c = &F.c[i];
+        s = &c->s;
+        if (!l || l->fbo != s->fbo) glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+        if (!l || memcmp(l->vp, s->vp, sizeof(s->vp))) {
+            glViewport(s->vp[0], s->vp[1], s->vp[2], s->vp[3]);
+            glScissor(s->vp[0], s->vp[1], s->vp[2], s->vp[3]);
+        }
+        l = s;
+        if (c->clear) {
+            set_mask(&mask, 15);
+            glClearColor((c->color & 255) / 255.0f, ((c->color >> 8) & 255) / 255.0f, ((c->color >> 16) & 255) / 255.0f, (c->color >> 24) / 255.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            continue;
+        }
+        if (!b || memcmp(b, &s->b, sizeof(*b))) {
+            b = &s->b;
+            if (b->cs == 0 && b->cd == 1 && b->cf == 0 && b->as == 0 && b->ad == 1 && b->af == 0) glDisable(GL_BLEND);
+            else {
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(BLEND(b->cs), BLEND(b->cd), BLEND(b->as), BLEND(b->ad));
+                glBlendEquationSeparate(FUNC(b->cf), FUNC(b->af));
+                glBlendColor((b->factor & 255) / 255.0f, ((b->factor >> 8) & 255) / 255.0f, ((b->factor >> 16) & 255) / 255.0f, (b->factor >> 24) / 255.0f);
+            }
+        }
+        set_mask(&mask, b->channels);
+        if (prog != s->prog) { prog = s->prog; glUseProgram(prog->prog); rows = -1; }
+        if (rows != s->rows) { rows = s->rows; glUniform4fv(prog->rows, 4, F.floats + rows); }
+        if (s->params >= 0 && prog->applied != s->params) {
+            for (u = 0; u < prog->nparams; u++) glUniform4fv(prog->params[u].loc, 1, F.floats + s->params + u * 4);
+            s->prog->applied = s->params;
+        }
+        for (u = 0; u < UNITS; u++) {
+            if (!s->tex[u]) continue;
+            if (tex[u] != s->tex[u]) { glActiveTexture(GL_TEXTURE0 + u); glBindTexture(GL_TEXTURE_2D, s->tex[u]); tex[u] = s->tex[u]; }
+            if (smp[u] != s->smp[u]) { glBindSampler(u, s->smp[u]); smp[u] = s->smp[u]; }
+        }
+        glDrawElements(GL_TRIANGLES, (GLsizei)(c->count * 6), GL_UNSIGNED_INT, (const void *)(uintptr_t)(c->first * 24));
+        G.stats.draw_calls++;
+    }
+}
+
+static void submit(void)
+{
+    double t0 = emscripten_get_now();
+    uint32_t i;
     end_run();
     if (G.gl && F.nc) {
-        if (quads > G.ibo_quads) {
-            uint32_t n = G.ibo_quads ? G.ibo_quads : 4096, *ix;
-            while (n < quads) n *= 2;
-            ix = malloc(n * 24);
-            for (i = 0; i < n; i++) {
-                uint32_t v = i * 4, *q = ix + i * 6;
-                q[0] = v; q[1] = v + 1; q[2] = v + 2; q[3] = v; q[4] = v + 2; q[5] = v + 3;
-            }
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, G.ibo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, n * 24, ix, GL_STATIC_DRAW);
-            free(ix);
-            G.ibo_quads = n;
-        }
-        if (F.nv) glBufferData(GL_ARRAY_BUFFER, F.nv * sizeof(vertex), F.v, GL_STREAM_DRAW);
-        for (i = 0; i < F.nc; i++) {
-            const cmd *c = &F.c[i];
-            s = &c->s;
-            if (!l || l->fbo != s->fbo) glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
-            if (!l || memcmp(l->vp, s->vp, sizeof(s->vp))) {
-                glViewport(s->vp[0], s->vp[1], s->vp[2], s->vp[3]);
-                glScissor(s->vp[0], s->vp[1], s->vp[2], s->vp[3]);
-            }
-            l = s;
-            if (c->clear) {
-                set_mask(&mask, 15);
-                glClearColor((c->color & 255) / 255.0f, ((c->color >> 8) & 255) / 255.0f, ((c->color >> 16) & 255) / 255.0f, (c->color >> 24) / 255.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
-                continue;
-            }
-            if (!b || memcmp(b, &s->b, sizeof(*b))) {
-                b = &s->b;
-                if (b->cs == 0 && b->cd == 1 && b->cf == 0 && b->as == 0 && b->ad == 1 && b->af == 0) glDisable(GL_BLEND);
-                else {
-                    glEnable(GL_BLEND);
-                    glBlendFuncSeparate(BLEND(b->cs), BLEND(b->cd), BLEND(b->as), BLEND(b->ad));
-                    glBlendEquationSeparate(FUNC(b->cf), FUNC(b->af));
-                    glBlendColor((b->factor & 255) / 255.0f, ((b->factor >> 8) & 255) / 255.0f, ((b->factor >> 16) & 255) / 255.0f, (b->factor >> 24) / 255.0f);
-                }
-            }
-            set_mask(&mask, b->channels);
-            if (prog != s->prog) { prog = s->prog; glUseProgram(prog->prog); rows = -1; }
-            if (rows != s->rows) { rows = s->rows; glUniform4fv(prog->rows, 4, F.floats + rows); }
-            if (s->params >= 0 && prog->applied != s->params) {
-                for (u = 0; u < prog->nparams; u++) glUniform4fv(prog->params[u].loc, 1, F.floats + s->params + u * 4);
-                s->prog->applied = s->params;
-            }
-            for (u = 0; u < UNITS; u++) {
-                if (!s->tex[u]) continue;
-                if (tex[u] != s->tex[u]) { glActiveTexture(GL_TEXTURE0 + u); glBindTexture(GL_TEXTURE_2D, s->tex[u]); tex[u] = s->tex[u]; }
-                if (smp[u] != s->smp[u]) { glBindSampler(u, s->smp[u]); smp[u] = s->smp[u]; }
-            }
-            glDrawElements(GL_TRIANGLES, (GLsizei)(c->count * 6), GL_UNSIGNED_INT, (const void *)(uintptr_t)(c->first * 24));
-            G.stats.draw_calls++;
-        }
+        if (G.warm || !cmgfx_web_hidden()) draw();       /* the next picture draws all targets anew, but for a boss's entrance and the phones' photos */
+        G.warm = 0;
         for (i = 0; i < F.nc; i++) if (F.c[i].s.prog) F.c[i].s.prog->snap = F.c[i].s.prog->applied = -1;
     }
     if (G.program) G.program->snap = -1;
@@ -601,10 +592,34 @@ static void submit(void)
     F.nv = 0; F.nc = 0; F.nf = 0; F.nd = 0;
     G.run_first = 0;
     G.rows = -1;
-    G.submit_ms += emscripten_get_now() - t0;
+    G.draw_ms += emscripten_get_now() - t0;
 }
 
-double cmgfx_web_submit_ms(void) { double t = G.submit_ms; G.submit_ms = 0; return t; }
+void cmgfx_web_ms(double *draw, double *upload) { *draw = G.draw_ms; *upload = G.upload_ms; }
+
+/* Many drivers compile a program only when something is drawn with it, and some need it compiled anew for each blend state. That
+   would be in a fight, so a program draws a dot with each of the game's blend states when it is loaded, into a target nobody sees. */
+static void warm_up(cmgfx_program *p)
+{
+    static const int32_t states[5][3] = { { 4, 5, 0 }, { 0, 1, 0 }, { 4, 0, 0 }, { 0, 5, 0 }, { 4, 0, 2 } };      /* the game's: docs/RSX-BACKEND.md, section 1 */
+    cmgfx_texture *target = G.target;
+    cmgfx_program *program = G.program;
+    const blend b = G.b;
+    int i;
+    if (!G.gl || cmgfx_set_render_target(G.dot) != CMGFX_OK) return;
+    cmgfx_set_program(p);
+    cmgfx_sprite_begin(NULL);
+    for (i = 0; i < 5; i++) {
+        const int32_t *s = states[i];
+        cmgfx_set_blend_state(s[0], s[1], s[2], s[0], s[1], s[2], 0xffffffffu, CMGFX_WRITE_ALL);
+        cmgfx_sprite_draw(G.bb, 0, 0, 4, 4, 0, 0, 4, 4, 0xffffffffu, 0, 0, 0, 0);
+    }
+    cmgfx_sprite_end();
+    G.warm = 1;
+    G.program = program;
+    G.b = b;
+    cmgfx_set_render_target(target);
+}
 
 /* ---- device ----------------------------------------------------------------------------- */
 
@@ -617,20 +632,15 @@ void cmgfx_config_defaults(cmgfx_config *c)
 
 int cmgfx_init(const cmgfx_config *cfg)
 {
-    int err = 0, gl, i;
-    char name[256] = "";
+    int err = 0, i;
     if (G.ready) return CMGFX_ERR_STATE;
     memset(&G, 0, sizeof(G));
     G.bb_w = cfg && cfg->backbuffer_width ? cfg->backbuffer_width : 1280;
     G.bb_h = cfg && cfg->backbuffer_height ? cfg->backbuffer_height : 720;
     G.rows = -1;
-    gl = web_gl_open((int)G.bb_w, (int)G.bb_h);
-    if (gl == 1) { LOG("this browser or GPU has no S3TC textures (WEBGL_compressed_texture_s3tc)\n"); return CMGFX_ERR_SYSTEM; }
-    G.gl = gl != 0;
+    G.gl = web_gl_open((int)G.bb_w, (int)G.bb_h);
     if (G.gl) {
-        web_gl_renderer(name, sizeof(name));
-        LOG("%s, %s\n", (const char *)glGetString(GL_VERSION), name);
-        G.vs = compile(GL_VERTEX_SHADER, vs_src);
+        G.vs = compile(GL_VERTEX_SHADER, vs_src, "", 0);
         if (!G.vs) return CMGFX_ERR_SYSTEM;
         glGetFloatv(0x84FF, &G.aniso);
         glGenVertexArrays(1, &G.vao);
@@ -644,7 +654,6 @@ int cmgfx_init(const cmgfx_config *cfg)
         glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(vertex), (void *)16);
         for (i = 0; i < 3; i++) glEnableVertexAttribArray((GLuint)i);
         glEnable(GL_SCISSOR_TEST);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
     } else {
         LOG("no WebGL: nothing is drawn\n");
     }
@@ -652,9 +661,11 @@ int cmgfx_init(const cmgfx_config *cfg)
     G.ready = 1;
     G.bb = cmgfx_render_target_create(G.bb_w, G.bb_h, &err);
     if (!G.bb || err) return CMGFX_ERR_SYSTEM;
+    G.dot = cmgfx_render_target_create(4, 4, NULL);
     cmgfx_set_blend_opaque();
     for (i = 0; i < UNITS; i++) cmgfx_set_sampler_state((uint32_t)i, CMGFX_FILTER_LINEAR, CMGFX_ADDRESS_WRAP, CMGFX_ADDRESS_WRAP, CMGFX_ADDRESS_WRAP, 4, 0.0f, 0);
     cmgfx_set_render_target(NULL);
+    warm_up(&G.def);
     LOG("back buffer %ux%u\n", G.bb_w, G.bb_h);
     return CMGFX_OK;
 }
@@ -668,7 +679,7 @@ int cmgfx_init_default(uint32_t w, uint32_t h, uint32_t vsync)
 }
 
 void cmgfx_shutdown(void) { }
-int cmgfx_quit_requested(void) { return 0; }
+int cmgfx_quit_requested(void) { return web_word(WEB_STOP); }
 void cmgfx_display_size(uint32_t *w, uint32_t *h) { cmgfx_backbuffer_size(w, h); }
 void cmgfx_backbuffer_size(uint32_t *w, uint32_t *h) { if (w) *w = G.bb_w; if (h) *h = G.bb_h; }
 void cmgfx_get_stats(cmgfx_stats *out) { if (out) *out = G.stats; }
@@ -696,9 +707,7 @@ int cmgfx_set_render_target(cmgfx_texture *rt)
     if (!G.ready || G.batch) return CMGFX_ERR_STATE;
     if (rt && (!tex_valid(rt) || !rt->is_rt)) return CMGFX_ERR_ARG;
     G.target = rt;
-    G.target_w = rt ? rt->width : G.bb_w;
-    G.target_h = rt ? rt->height : G.bb_h;
-    cmgfx_set_viewport(0, 0, (int32_t)G.target_w, (int32_t)G.target_h, 0.0f, 1.0f);
+    cmgfx_set_viewport(0, 0, (int32_t)(rt ? rt->width : G.bb_w), (int32_t)(rt ? rt->height : G.bb_h), 0.0f, 1.0f);
     return CMGFX_OK;
 }
 cmgfx_texture *cmgfx_get_render_target(void) { return G.target; }
@@ -754,9 +763,10 @@ cmgfx_program *cmgfx_program_create(const void *src, uint32_t size, int *err)
     if (err) *err = CMGFX_OK;
     if (!G.ready || !src || !size) { if (err) *err = G.ready ? CMGFX_ERR_ARG : CMGFX_ERR_STATE; return NULL; }
     while (len > 0 && ((const char *)src)[len - 1] == 0) len--;
-    p = calloc(1, sizeof(*p));
+    p = must(calloc(1, sizeof(*p)));
     rc = program_build(p, src, len);
     if (rc != CMGFX_OK) { free(p); if (err) *err = rc; return NULL; }
+    warm_up(p);
     return p;
 }
 
@@ -876,14 +886,14 @@ void cmgfx_blit(cmgfx_texture *tex, float x, float y, float w, float h, int32_t 
     G.program = sp;
 }
 
-/* ---- present, readback ---------------------------------------------------------------------- */
+/* ---- present -------------------------------------------------------------------------------- */
 
 void cmgfx_present(void)
 {
     if (!G.ready) return;
     cmgfx_sprite_end();
     submit();
-    if (G.gl) {
+    if (G.gl && !cmgfx_web_hidden()) {
         GLint w = (GLint)G.bb_w, h = (GLint)G.bb_h;
         glBindFramebuffer(GL_READ_FRAMEBUFFER, G.bb->fbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -891,7 +901,7 @@ void cmgfx_present(void)
         glColorMask(1, 1, 1, 1);
         glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);   /* row 0 is the canvas' top */
         glEnable(GL_SCISSOR_TEST);
-        if (G.stats.frames < 3 || G.stats.frames % 300 == 0) {
+        if (G.stats.frames < 3) {               /* asking makes the browser wait for the GPU */
             GLenum e = glGetError();
             if (e) LOG("GL error 0x%x at frame %llu\n", e, (unsigned long long)G.stats.frames);
         }
@@ -900,16 +910,5 @@ void cmgfx_present(void)
     cmgfx_set_render_target(NULL);
 }
 
-int cmgfx_read_pixels(cmgfx_texture *rt, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out)
-{
-    cmgfx_texture *t = rt ? rt : G.bb;
-    uint32_t i;
-    if (!G.ready || !G.gl || !out) return CMGFX_ERR_STATE;
-    if (!tex_valid(t) || !t->is_rt || x + w > t->width || y + h > t->height) return CMGFX_ERR_ARG;
-    submit();
-    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
-    glReadPixels((GLint)x, (GLint)y, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, out);
-    for (i = 0; i < w * h; i++) out[i] = (out[i] & 0xff00ff00u) | ((out[i] & 0xff) << 16) | ((out[i] >> 16) & 0xff);
-    return CMGFX_OK;
-}
-int cmgfx_read_front(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out) { return cmgfx_read_pixels(NULL, x, y, w, h, out); }
+/* for CM_SHOTS; here web/tests/play.js takes the pictures */
+int cmgfx_read_front(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t *out) { (void)x; (void)y; (void)w; (void)h; (void)out; return CMGFX_ERR_STATE; }

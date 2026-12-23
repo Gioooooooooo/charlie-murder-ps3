@@ -7,11 +7,12 @@
  * global settings are flattened into record tables. The runtime loads <name>.cmgs/.cmwb/.cmsb
  * for the .xgs/.xwb/.xsb paths the game passes.
  *
- * One mixer for both targets (stereo float, 48 kHz, 256-frame blocks): IMA ADPCM / PCM16
+ * One mixer for all targets (stereo float, 48 kHz, 256-frame blocks): IMA ADPCM / PCM16
  * decoding, linear-interpolation resampling with the XACT pitch, the XAudio2 state-variable
  * filter, volumes (sound, track, category, RPC curves), cue fades and instance limits.
  * Streamed wave banks are read by a stream thread into per-voice rings.
- * Output: PSL1GHT libaudio on the PS3 (cmaudio_ps3.c), waveOut on the PC (cmaudio_pc.c).
+ * Output: PSL1GHT libaudio on the PS3 (cmaudio_ps3.c), waveOut on the PC (cmaudio_pc.c), an
+ * AudioWorklet in a browser (web/cmaudio_web.c).
  *
  * Cue instances are identified by an id (slot + generation); a freed slot makes the old id
  * read as stopped. Settings (cm_autotest.txt keys, or on the PC CM_<KEY> environment

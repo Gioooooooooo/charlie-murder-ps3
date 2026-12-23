@@ -2,7 +2,7 @@
  * cmaudio_web.c - browser side of cmaudio (cmaudio_platform.h).
  *
  * One thread does everything: the frame loop and the file loads call cma_web_pump, which tops up a ring in
- * shared memory that the page's AudioWorklet plays from (web/page.js). Until the browser lets sound start (after
+ * shared memory that an AudioWorklet of the page plays from (web/start.js, web/worklet.js). Until the browser lets sound start (after
  * the first key or click), and in Node, blocks are mixed by the clock and dropped, so cues still come to their end.
  */
 #include <emscripten.h>

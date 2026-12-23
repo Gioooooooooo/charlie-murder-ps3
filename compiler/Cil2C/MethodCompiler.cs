@@ -107,6 +107,11 @@ public sealed partial class MethodCompiler
         var o = new StringBuilder();
         o.Append("/* ").Append(Comment(C.Describe(M))).Append(" */\n");
         o.Append(C.Prototype(M, eh)).Append("\n{\n");
+        if (C.WarmUp >= 0 && sb.Length > C.WarmUp)
+        {
+            C.Warmed.Add(M);
+            o.Append($"    if (cil_warming) return{(M.Sig.ReturnType == C.TVoid ? "" : " " + C.Zero(M.Sig.ReturnType))};\n");
+        }
         string q = eh ? " volatile" : "";
         for (int i = 0; i < locals.Length; i++)
         {

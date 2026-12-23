@@ -285,6 +285,9 @@ int32_t xna_net_receive(cil_array* buf, uint32_t* ip, int32_t* port)
     return 0;
 }
 
+/* The game asks again and again whether something has arrived (the browser build waits for its network here) */
+void xna_net_wait(int32_t us) { xna_sleep_us(us); }
+
 /* The name other players see: the first line of <title>/player_name.txt, else "Player". */
 cil_string* xna_net_player_name(void)
 {

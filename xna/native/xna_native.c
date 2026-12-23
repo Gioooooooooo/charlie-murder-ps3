@@ -1,6 +1,7 @@
 /*
  * xna_native.c - native side of the XNA layer (see xna_native.h). Shared by the PS3 build
- * (PSL1GHT, cmgfx on the RSX) and the PC build (Win32, cmgfx on OpenGL).
+ * (PSL1GHT, cmgfx on the RSX), the PC build (Win32, cmgfx on OpenGL) and the web build
+ * (Emscripten, cmgfx on WebGL 2: web/).
  */
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
@@ -231,10 +232,10 @@ static void load_automation(void)
 
 uint8_t xna_automation_lockstep(void) { return (uint8_t)(A.lockstep != 0); }
 
-uint8_t xna_host_loop(void)
+int32_t xna_host_loop(void)
 {
 #if defined(__EMSCRIPTEN__)
-    return 1;
+    return cmgfx_web_hidden() ? 2 : 1;
 #else
     return 0;
 #endif
@@ -493,6 +494,7 @@ intptr_t xna_tex_load_file(cil_string* path, int32_t* width, int32_t* height, in
     fseek(f, 0, SEEK_SET);
     buf = malloc((size_t)n);
     if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        if (!buf) logf_("xna: out of memory for texture %s\n", p);
         fclose(f); free(buf); free(p); *err = CMGFX_ERR_NOMEM; return 0;
     }
     fclose(f);

@@ -146,11 +146,19 @@ const cil_fnptr* cil_itf_lookup(void* o, const cil_type* itf)
 
 /* ------------------------------------------------------------------ arrays */
 
+/* The bytes of n elements. In a size_t of 32 bits (WebAssembly) the product can wrap: a wrong length from a
+   damaged file would then get a few bytes, and every index would be right for it. */
+static size_t bytes_of(uint64_t n, size_t element)
+{
+    if (n * element > SIZE_MAX / 8) cil_throw_kind(CIL_EX_OUTOFMEMORY);
+    return (size_t)(n * element);
+}
+
 cil_array* cil_new_array(const cil_type* arrtype, intptr_t n)
 {
     cil_array* a;
     if (n < 0 || n > INT32_MAX) cil_throw_kind(CIL_EX_OVERFLOW);
-    a = (cil_array*)cil_gc_alloc(arrtype, offsetof(cil_array, data) + (size_t)n * arrtype->size);
+    a = (cil_array*)cil_gc_alloc(arrtype, offsetof(cil_array, data) + bytes_of(n, arrtype->size));
     a->length = (int32_t)n;
     return a;
 }
@@ -174,7 +182,7 @@ cil_string* cil_new_string(int32_t len)
 {
     cil_string* s;
     if (len < 0) cil_throw_kind(CIL_EX_ARGUMENTOUTOFRANGE);
-    s = (cil_string*)cil_gc_alloc(cil_td_string, offsetof(cil_string, chars) + sizeof(uint16_t) * ((size_t)len + 1));
+    s = (cil_string*)cil_gc_alloc(cil_td_string, offsetof(cil_string, chars) + bytes_of((uint64_t)len + 1, sizeof(uint16_t)));
     s->length = len;
     return s;
 }
@@ -567,7 +575,7 @@ cil_array* cil_new_mdarray(const cil_type* arrtype, int32_t rank, const int32_t*
         total *= lengths[i];
         if (total > INT32_MAX) cil_throw_kind(CIL_EX_OUTOFMEMORY);
     }
-    a = (cil_array*)cil_gc_alloc(arrtype, offsetof(cil_array, data) + CIL_MD_PREFIX(rank) + (size_t)total * arrtype->size);
+    a = (cil_array*)cil_gc_alloc(arrtype, offsetof(cil_array, data) + CIL_MD_PREFIX(rank) + bytes_of(total, arrtype->size));
     a->length = (int32_t)total;
     a->reserved = rank;
     for (i = 0; i < rank; i++) CIL_MD_DIMS(a)[i] = lengths[i];

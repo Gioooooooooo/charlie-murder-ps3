@@ -333,10 +333,11 @@ namespace Microsoft.Xna.Framework.Graphics
     {
         private readonly Effect effect;
         private readonly string name;
+        private readonly List<int> consts;      // looked up once: the game sets 75 parameters a frame
         private int index = -2;
         private float value;
 
-        internal EffectParameter(Effect effect, string name) { this.effect = effect; this.name = name; }
+        internal EffectParameter(Effect effect, string name) { this.effect = effect; this.name = name; consts = effect.ConstantsOf(name, 0); }
         public string Name { get { return name; } }
 
         public void SetValue(float value)
@@ -344,7 +345,6 @@ namespace Microsoft.Xna.Framework.Graphics
             this.value = value;
             IntPtr p = effect.program;
             if (p == IntPtr.Zero) return;
-            List<int> consts = effect.ConstantsOf(name, 0);
             if (consts != null)
             {
                 // a scalar lives in .x of its Xenos float4 register

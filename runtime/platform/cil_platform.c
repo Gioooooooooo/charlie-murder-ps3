@@ -169,7 +169,6 @@ void cil_platform_flush(void)
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
-int cil_web_keep_alive;   /* set by a program whose frames the browser calls after main has returned */
 #endif
 
 void cil_platform_exit(int code)
@@ -179,9 +178,6 @@ void cil_platform_exit(int code)
     /* end marker for ps3/cil2c-smoke/run.ps1 (the TTY has no "process exited" event) */
     printf("cil2c: exit code %d\n", code);
     fflush(stdout);
-#endif
-#if defined(__EMSCRIPTEN__)
-    if (code == 0 && cil_web_keep_alive) emscripten_exit_with_live_runtime();
 #endif
     exit(code);
 }

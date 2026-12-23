@@ -1,0 +1,8 @@
+html, body { margin: 0; height: 100%; background: #000; color: #bbb; font: 14px system-ui, sans-serif; overflow: hidden }
+canvas { position: absolute; inset: 0; margin: auto; width: min(100vw, 177.78vh); height: min(100vh, 56.25vw) }
+#state, #help, #fps { position: absolute; z-index: 1; text-shadow: 0 0 3px #000, 0 0 3px #000 }
+#state { inset: auto 0 45%; max-height: 55%; overflow: auto; white-space: pre-line; text-align: center; font-size: 18px }
+#help, #fps { opacity: .75; pointer-events: none }
+#help { left: 8px; bottom: 6px }
+#fps { right: 8px; top: 6px }
+:fullscreen #help, :fullscreen #fps { display: none }

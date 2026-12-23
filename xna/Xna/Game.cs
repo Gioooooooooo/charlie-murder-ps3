@@ -70,6 +70,7 @@ namespace Microsoft.Xna.Framework
         private bool lockstep;
         private static Game running;
         private bool hostLoop;
+        private long drift;      // of the display from 60 or 120 Hz: ticks per half of an Update's time, on average
 
         public Game()
         {
@@ -161,7 +162,7 @@ namespace Microsoft.Xna.Framework
             lockstep = Native.AutomationLockstep();
             Microsoft.Xna.Framework.Net.NetworkSession.FrameWhileWaiting = FrameWhileWaiting;
             running = this;
-            hostLoop = Native.HostLoop();
+            hostLoop = Native.HostLoop() != 0;
             if (hostLoop) return;   // a browser calls HostFrame for every picture, after Main has returned
             while (HostFrame()) { }
         }
@@ -171,7 +172,7 @@ namespace Microsoft.Xna.Framework
         private static bool HostFrame()
         {
             Game g = running;
-            if (!g.Ending) { g.Tick(); return true; }
+            if (!g.Ending) { g.Tick(Native.HostLoop() == 1); return true; }
             g.Finish();
             return false;
         }
@@ -191,24 +192,35 @@ namespace Microsoft.Xna.Framework
         /// loop can bring (threads run inside Thread.Start). False when the game is ending.</summary>
         private bool FrameWhileWaiting()
         {
-            while (!Ending) if (Tick()) return !Ending;
+            while (!Ending)
+            {
+                bool drawn = Tick(false);
+                if (hostLoop) Native.NetWait(drawn ? 0 : 5000);   // SleepMicroseconds does nothing there; the sound needs a turn after every frame
+                if (drawn) return !Ending;
+            }
             return false;
         }
 
-        /// <summary>The Updates that are due, then a Draw. False when it is too early for an Update.</summary>
-        private bool Tick()
+        /// <summary>The Updates that are due, then a Draw. False when it is too early for an Update.
+        /// paced: a display calls, at its own rate.</summary>
+        private bool Tick(bool paced)
         {
             long target = targetElapsedTime.Ticks;
             long now = Native.Ticks();
             long delta = now - last;
             if (delta < 0) delta = 0;
             last = now;
-            if (hostLoop && !lockstep)
+            if (paced && !lockstep)
             {
-                // The host calls at the display's rate. Whole frame times keep one Update per picture
-                // at 60 Hz, where the clock's jitter would make it 0 and 2 now and then.
-                long frames = (delta + target / 2) / target, off = delta - frames * target;
-                if (frames > 0 && off > -20000 && off < 20000) delta = frames * target;
+                // Whole halves of a frame time keep one Update for every picture of a 60 Hz display and for
+                // every second one at 120 Hz, where the clock's jitter would now and then move it. A display
+                // that is more than 1 % off would change the game's speed: there the clock counts.
+                long halves = (delta * 2 + target / 2) / target, whole = (halves * target + 1) / 2, off = delta - whole;
+                if (halves > 0 && off > -20000 && off < 20000)
+                {
+                    drift = Math.Max(-1000, Math.Min(1000, drift + (off / halves - drift) / 256));   // limited, so that it soon fits again on another display
+                    if (drift > -833 && drift < 833) delta = whole;
+                }
             }
             if (lockstep)
             {

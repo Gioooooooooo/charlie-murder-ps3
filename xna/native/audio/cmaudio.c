@@ -1,10 +1,11 @@
 /*
- * cmaudio.c - XACT runtime + software mixer (both targets). See cmaudio.h and docs/AUDIO.md.
+ * cmaudio.c - XACT runtime + software mixer (all targets). See cmaudio.h and docs/AUDIO.md.
  *
  * Threads: the game thread calls the cmaudio_* API; the output thread (cmaudio_ps3.c /
  * cmaudio_pc.c) calls cma_render() for every 256-frame block; the stream thread reads the
  * streamed wave banks into per-voice rings. One lock (cma_lock) protects all engine state;
- * the output and stream threads never allocate memory or log.
+ * the output and stream threads never allocate memory or log. In a browser there are no threads:
+ * web/cmaudio_web.c does both after every frame.
  *
  * Ogg Vorbis waves (streamed banks only): the stream thread decodes them with stb_vorbis (pushdata
  * API, in memory reserved when the bank is loaded) into ring slots of 1024 frames of 16-bit PCM.

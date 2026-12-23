@@ -28,7 +28,7 @@ namespace Microsoft.Xna.Framework.Net
                 return done;
             }
         }
-        internal void Finish() { while (!IsCompleted) Native.SleepMicroseconds(5000); }
+        internal void Finish() { while (!IsCompleted) Native.NetWait(5000); }
     }
 
     internal sealed class CreateOperation : NetworkOperation

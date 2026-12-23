@@ -18,6 +18,7 @@ knows, Quick Match also asks the CellLink server, which picks an open game of an
 | `xna/Xna/Net.cs` | Players, `PacketReader`/`PacketWriter`, session properties |
 | `xna/native/xna_net.c` | UDP sockets: Winsock on the PC, PSL1GHT's libnet on the PS3; the system's random numbers |
 | `xna/native/xna_celllink.c` | The thread that reads and writes CellLink's files (status, tickets, searches) |
+| `web/net_web.c` | Both of these for a browser: packets and texts go through shared memory to the website's own connection |
 | `xna/native/xna_crypto.c`, `xna/native/monocypher/` | Monocypher 4.0.2, unmodified, and the calls into it |
 
 ## How it works
@@ -252,8 +253,8 @@ there are accounts (`NetIdentity` is the place for an account id).
 
 ## Not done
 
-* Play over the internet: the relay works in tests, but nobody has played through it yet, and tickets only
-  reach consoles in the home network.
+* Play over the internet: the relay works in tests, but nobody has played through it yet. Tickets only reach
+  consoles in the home network, and browsers through the website.
 * Sending an invitation from inside the game ("Invite friends"): CellLink does that.
 * A list of open games to choose from (`kind=list`, `kind=join`): the game's menu has no such screen. CellLink's
   website and XMB show the list.
