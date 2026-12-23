@@ -13,15 +13,27 @@
     3  cil2c: the game's CIL -> C
     4  XMB icons from the package's own art
     5  ppu-gcc + PSL1GHT in WSL -> EBOOT.BIN, PARAM.SFO
-    6  game folder CMUR00001 -> .pkg (finalized: installs on HEN and CFW)
+    6  game folder CMUR00001 -> .pkg (finalized: installs on HEN and CFW) and an RPCS3 folder
+       (dev_hdd0\game\CMUR00001), installed into your RPCS3 with -Rpcs3Dir
 
 .PARAMETER Game
   The Charlie Murder LIVE package file, or a folder extracted from it (with game.exe.xex).
+.PARAMETER Target
+  both (default): the .pkg and the RPCS3 folder; ps3: only the .pkg; rpcs3: only the RPCS3 folder.
+.PARAMETER Rpcs3Dir
+  Optional: your RPCS3 folder (with rpcs3.exe). The game is installed into its dev_hdd0\game\CMUR00001; what CellLink and
+  the game keep there (saves, celllink_*.txt, net_install.bin) stays.
+.PARAMETER Python
+  Optional: the Python to use (the CellLink Game Builder passes its own).
 #>
 param(
     [string]$Game = '',
     [string]$XexTool = '',
     [string]$OutDir = '',
+    [ValidateSet('both', 'ps3', 'rpcs3')][string]$Target = 'both',
+    [string]$Rpcs3Dir = '',
+    [string]$Python = '',
+    [switch]$NoPrompt,
     [switch]$NoAudio,
     [switch]$KeepWork
 )
@@ -34,6 +46,7 @@ $Distro = 'CharlieMurderPS3'
 $AppId = 'CMUR00001'
 $ContentId = "UP0001-${AppId}_00-0000000000000000"
 $PkgName = 'Charlie Murder (PS3).pkg'
+$RpcsName = 'Charlie Murder (RPCS3)'
 New-Item -ItemType Directory -Force $Home_ | Out-Null
 $SettingsFile = "$Home_\settings.json"
 $Settings = if (Test-Path $SettingsFile) { Get-Content $SettingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
@@ -47,6 +60,7 @@ function Save-Setting($k, $v) {
     $Settings | ConvertTo-Json | Set-Content $SettingsFile -Encoding utf8
 }
 function Pick-File($title, $filter) {
+    if ($NoPrompt) { return '' }
     Add-Type -AssemblyName System.Windows.Forms
     $d = New-Object System.Windows.Forms.OpenFileDialog
     $d.Title = $title; $d.Filter = $filter
@@ -92,7 +106,7 @@ if (-not $XexTool) {
 Save-Setting 'xex_tool' $XexTool
 Say "unpacker: $XexTool"
 
-$Python = "$Builder\python\python.exe"
+if (-not $Python) { $Python = "$Builder\python\python.exe" }
 if (-not (Test-Path $Python)) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
 if (-not $Python) { Fail 'Python not found (the release zip has its own in builder\python).' }
 $Cil2C = "$Builder\bin\cil2c.exe"
@@ -142,10 +156,17 @@ if (-not (Test-Path "$Content\_report.json")) {
 # ---------------------------------------------------------------- 4. cil2c
 Step 4 'cil2c: compile the game''s .NET code to C'
 $Gen = "$Work\gen"
+# the XNA layer (netplay, CellLink) is compiled to C with the game: a newer builder makes it again
+$binStamp = (@("$Cil2C", "$Builder\bin\Cil2C.Xna.dll", "$Builder\bin\Cil2C.Corlib.dll") | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash }) -join ','
+if ((Test-Path "$Gen\game.h") -and -not ((Test-Path "$Gen\builder.txt") -and (Get-Content "$Gen\builder.txt" -Raw).Trim() -eq $binStamp)) {
+    Say 'a newer builder than last time: compiling the game code again'
+    Remove-Item -Recurse -Force $Gen
+}
 if (-not (Test-Path "$Gen\game.h")) {
     New-Item -ItemType Directory -Force $Gen | Out-Null
     & $Cil2C -o "$Gen\game" --split 24 --include xna_native.h --include cmaudio.h "$Work\managed\game.exe" "$Builder\bin\Cil2C.Xna.dll" "$Builder\bin\Cil2C.Corlib.dll"
     if ($LASTEXITCODE) { Remove-Item -Recurse -Force $Gen; Fail 'cil2c failed.' }
+    Set-Content "$Gen\builder.txt" $binStamp
 } else { Say 'already done' }
 
 # ---------------------------------------------------------------- 5. icons
@@ -196,14 +217,38 @@ robocopy $Content "$PkgRoot\USRDIR\Content" /E /NJH /NJS /NFL /NDL /NP /XF '_*' 
 $size = (Get-ChildItem $PkgRoot -Recurse -File | Measure-Object Length -Sum).Sum
 Say ("game folder: {0:N0} MB" -f ($size / 1MB))
 
-$tmpPkg = "$Work\pkg.pkg"
-Remove-Item $tmpPkg -ErrorAction SilentlyContinue
-# no shell variables in the command: wsl.exe would expand them with the Windows environment
-wsl.exe -d $Distro -u root -- bash -c ("/usr/local/ps3dev/bin/pkg --contentid $ContentId '" + (WslPath "$Work\pkgroot\$AppId") + "/' '" + (WslPath $tmpPkg) + "' && /usr/local/ps3dev/bin/package_finalize '" + (WslPath $tmpPkg) + "'")
-if ($LASTEXITCODE -or -not (Test-Path $tmpPkg)) { Fail 'making the .pkg failed (see above).' }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
-$final = Join-Path $OutDir $PkgName
-Move-Item $tmpPkg $final -Force
+$results = @()
+if ($Target -in 'both', 'ps3') {
+    $tmpPkg = "$Work\pkg.pkg"
+    Remove-Item $tmpPkg -ErrorAction SilentlyContinue
+    # no shell variables in the command: wsl.exe would expand them with the Windows environment
+    wsl.exe -d $Distro -u root -- bash -c ("/usr/local/ps3dev/bin/pkg --contentid $ContentId '" + (WslPath "$Work\pkgroot\$AppId") + "/' '" + (WslPath $tmpPkg) + "' && /usr/local/ps3dev/bin/package_finalize '" + (WslPath $tmpPkg) + "'")
+    if ($LASTEXITCODE -or -not (Test-Path $tmpPkg)) { Fail 'making the .pkg failed (see above).' }
+    $final = Join-Path $OutDir $PkgName
+    Move-Item $tmpPkg $final -Force
+    $results += ("PS3:   {0} ({1:N0} MB)" -f $final, ((Get-Item $final).Length / 1MB))
+}
+if ($Target -in 'both', 'rpcs3') {
+    # RPCS3 boots the same game folder (its EBOOT.BIN is an NPDRM SELF with a free licence)
+    $rp = Join-Path $OutDir $RpcsName
+    if (Test-Path $rp) { Remove-Item -Recurse -Force $rp }
+    New-Item -ItemType Directory -Force "$rp\dev_hdd0\game" | Out-Null
+    Move-Item "$Work\pkgroot\$AppId" "$rp\dev_hdd0\game\$AppId"
+    @('Charlie Murder for RPCS3, made by the Charlie Murder builder', '',
+      'Copy dev_hdd0 into your RPCS3 folder (the one with rpcs3.exe), then start Charlie Murder from RPCS3''s game list.',
+      'Online play: the CellLink app sets up this RPCS3 for Quick Match and invites.',
+      'Everything here contains the game: keep it for yourself, never share or upload it.') | Set-Content "$rp\README.txt" -Encoding ascii
+    $results += "RPCS3: $rp"
+    if ($Rpcs3Dir) {
+        if (-not (Test-Path "$Rpcs3Dir\rpcs3.exe")) { Fail "$Rpcs3Dir has no rpcs3.exe." }
+        Write-Host "      installing into $Rpcs3Dir"
+        # copies over what is there: saves and CellLink's files in the folder stay
+        robocopy "$rp\dev_hdd0" "$Rpcs3Dir\dev_hdd0" /E /NJH /NJS /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { Fail "copying into $Rpcs3Dir failed (robocopy $LASTEXITCODE)" }
+        $results += "       installed into $Rpcs3Dir"
+    } else { $results += '       (copy its dev_hdd0 folder into your RPCS3 folder)' }
+}
 Remove-Item -Recurse -Force "$Work\pkgroot"
 if (-not $KeepWork) {
     # keep the slow, reusable parts (converted content, generated C); drop the rest
@@ -212,11 +257,11 @@ if (-not $KeepWork) {
 
 Write-Host ''
 Write-Host '==========================================================' -ForegroundColor Green
-Write-Host (" Done in {0:N0} min: {1}" -f ((Get-Date) - $started).TotalMinutes, $final) -ForegroundColor Green
-Write-Host ("   {0:N0} MB" -f ((Get-Item $final).Length / 1MB)) -ForegroundColor Green
+Write-Host (" Done in {0:N0} min" -f ((Get-Date) - $started).TotalMinutes) -ForegroundColor Green
+$results | ForEach-Object { Write-Host " $_" -ForegroundColor Green }
 Write-Host '==========================================================' -ForegroundColor Green
 Write-Host ' Install: copy it to a FAT32 USB stick (or the PS3 over FTP),'
 Write-Host ' then on a PS3 with HEN or CFW: Package Manager > Install Package Files.'
-Write-Host ' RPCS3: File > Install Packages/Raps/Edats.'
+Write-Host ' RPCS3: the RPCS3 folder above (or File > Install Packages/Raps/Edats with the .pkg).'
 Write-Host " Work files (re-used by the next build): $Work"
 exit 0
