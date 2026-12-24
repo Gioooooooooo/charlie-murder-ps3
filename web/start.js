@@ -48,7 +48,7 @@ const TEXTS = {
   older: "Your last saves in this browser are damaged and can't be read any more. If you try again, the game goes on from an older save.",
   game: 'The game stopped because of an error. Your saves are kept.',
 };
-const TOLD = 'celllink.damaged';                              // in sessionStorage, with the place of the saves: until when this tab's player counts as told that they are damaged. A website that has told him writes it itself
+const TOLD = 'celllink.damaged';                              // in sessionStorage, with the place of the saves: until when this tab's player counts as having read that the saves are damaged. A website that has said so writes it itself
 const FULL = "Your game can't save: this PC may have too little free disk space.", MANY = "Your game can't save. Remove your saves from this browser to make room.";
 const shared = (Type, n) => new Type(new SharedArrayBuffer(n * 4)), wait = ms => new Promise(ok => setTimeout(ok, ms));
 /** Loads a script, and once more if that fails: while the website is asked for too much, it turns some requests away. The browser remembers

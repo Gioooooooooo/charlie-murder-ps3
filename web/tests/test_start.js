@@ -296,7 +296,7 @@ test('neither copy of the saves is good any more: the player hears so before any
     await hears();
     later(590000);
     await goesOn();
-    await goesOn({ tab: new Map([['celllink.damaged/save/7/cm/', `${Date.now() + 600000}`]]) });          // the website has told him, and has written that down itself
+    await goesOn({ tab: new Map([['celllink.damaged/save/7/cm/', `${Date.now() + 600000}`]]) });          // the website has said so before, and has written that down itself
     for (const damaged of [false, true]) await goesOn({ damaged, tab: null });       // it must not stop anybody for ever
     await goesOn({ tab: Object.assign(new Map(), { set() { throw new Error('QuotaExceededError'); } }) });          // nor when it is full
   }
