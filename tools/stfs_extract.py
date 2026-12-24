@@ -28,7 +28,8 @@ def u24be(b, o):
 
 class Stfs:
     def __init__(self, path):
-        self.f = open(path, "rb")
+        self.f = open(path, "rb", buffering=1 << 20)
+        self.tables = {}
         hdr = self.f.read(0x1000)
         self.magic = hdr[:4]
         if self.magic not in (b"LIVE", b"PIRS", b"CON "):
@@ -83,6 +84,13 @@ class Stfs:
         self.f.seek(off)
         return self.f.read(size)
 
+    def read_table(self, off, size):
+        """From a hash table, which is kept: going back to it for every block takes minutes on a hard disk."""
+        page = off & ~0xFFF
+        if page not in self.tables:
+            self.tables[page] = self.read_at(page, BLOCK)
+        return self.tables[page][off - page:off - page + size]
+
     def hash_entry_addr(self, n):
         addr = (self.level0_table_block(n) << 12) + self.base + (n % L0) * 0x18
         if self.sex == 1:  # male: two copies of each table, pick the active one
@@ -90,18 +98,18 @@ class Stfs:
                 addr += (self.block_sep & 2) << 0xB
             elif self.top_level == 1:
                 top = (self.step[0] << 12) + self.base + ((self.block_sep & 2) << 0xB)
-                st = self.read_at(top + (n // L0) * 0x18 + 0x14, 1)[0]
+                st = self.read_table(top + (n // L0) * 0x18 + 0x14, 1)[0]
                 addr += (st & 0x40) << 6
             else:
                 top = (self.step[1] << 12) + self.base + ((self.block_sep & 2) << 0xB)
-                st2 = self.read_at(top + (n // L1) * 0x18 + 0x14, 1)[0]
+                st2 = self.read_table(top + (n // L1) * 0x18 + 0x14, 1)[0]
                 l1 = (self.level1_table_block(n) << 12) + self.base + ((st2 & 0x40) << 6)
-                st1 = self.read_at(l1 + ((n // L0) % L0) * 0x18 + 0x14, 1)[0]
+                st1 = self.read_table(l1 + ((n // L0) % L0) * 0x18 + 0x14, 1)[0]
                 addr += (st1 & 0x40) << 6
         return addr
 
     def hash_entry(self, n):
-        e = self.read_at(self.hash_entry_addr(n), 0x18)
+        e = self.read_table(self.hash_entry_addr(n), 0x18)
         return e[:0x14], e[0x14], u24be(e, 0x15)
 
     def read_block(self, n, verify=True):
