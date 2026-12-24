@@ -10,6 +10,7 @@ usage:
 import argparse
 import hashlib
 import os
+import re
 import struct
 import sys
 
@@ -142,6 +143,9 @@ class Stfs:
     def path_of(self, entries, idx):
         parts, i = [], idx
         while i != -1:
+            # the names come from the package: none may lead out of the folder that it is extracted to
+            if not 0 <= i < len(entries) or len(parts) > 32 or not entries[i]["name"].strip(" .") or re.search(r'[<>:"/\\|?*\x00-\x1f]', entries[i]["name"]):
+                raise IOError("bad file name in entry %d" % idx)
             parts.append(entries[i]["name"])
             i = entries[i]["parent"]
         return "/".join(reversed(parts))

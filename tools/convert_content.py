@@ -12,7 +12,7 @@ Per input file (output paths mirror the input tree under --out):
     *.xnb Effect      -> <name>.fx.txt (techniques, passes, constants, microcode disassembly)
                          + <name>.fx.json (summary)
     sfx/*.xwb + *.xsb -> sfx/<bank>.bank.json (wave entries with codec, cue names)
-    _report.json      -> per-file results and totals
+    _report.json      -> per-file results and totals; _failed.json instead if a file failed
 
 Audio for the runtime (docs/AUDIO.md), with --audio-build: every XMA wave decoded by FFmpeg
 (--ffmpeg, needs the xma2 decoder) into sfx/<bank>.cmwb (IMA ADPCM or --audio-codec pcm16),
@@ -236,6 +236,9 @@ def main(argv=None):
     ap.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"), help="FFmpeg with the xma2 decoder")
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
+    done, failed = os.path.join(args.out, "_report.json"), os.path.join(args.out, "_failed.json")
+    if not args.audio_only and os.path.exists(done):      # it says that everything is converted, also to the builder
+        os.remove(done)
     if args.audio_only or args.audio_build:
         from content import audio_banks
         sfx = os.path.join(args.game, "sfx")
@@ -272,7 +275,7 @@ def main(argv=None):
     sfx = os.path.join(args.game, "sfx")
     if not args.no_audio and os.path.isdir(sfx) and not args.only:
         audio = process_audio(sfx, args)
-    tot = {"xnb": len(results), "errors": sum("error" in r for r in results),
+    tot = {"xnb": len(results), "errors": sum("error" in r for r in results + audio),
            "fully_consumed": sum(bool(r.get("fully_consumed")) for r in results),
            "textures": sum("texture" in r for r in results),
            "effects": sum("effect" in r for r in results),
@@ -292,7 +295,9 @@ def main(argv=None):
         tot["font_oracle_compared"] = len(fo)
     tot["audio_banks"] = len(audio)
     report = {"totals": tot, "files": results, "audio": audio}
-    with open(os.path.join(args.out, "_report.json"), "w", encoding="utf-8") as f:
+    if os.path.exists(failed):
+        os.remove(failed)
+    with open(failed if tot["errors"] else done, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1)
     print("TOTALS", json.dumps(tot))
     return 0 if tot["errors"] == 0 else 1
