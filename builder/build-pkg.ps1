@@ -220,7 +220,7 @@ if (-not $converted -or -not $sound) {
     $args3 = @("$Root\tools\convert_content.py", '--game', "$GameFiles\Content", '--out', $Content)
     $ff = $null
     if (-not $NoAudio) {
-        if ($Web) { $ff = Find-Decoder }
+        if (Get-Command Find-Decoder -ErrorAction SilentlyContinue) { $ff = Find-Decoder }      # the Game Builder's
         else {
             $ff = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
             if ($ff -and -not ((& $ff -hide_banner -decoders 2>$null) -match '\bxma2\b')) { $ff = $null }
@@ -228,6 +228,7 @@ if (-not $converted -or -not $sound) {
     }
     if ($ff) { $args3 += @($(if ($converted) { '--audio-only' } else { '--audio-build' }), '--ffmpeg', $ff); Say "audio: decoding the XMA sound with $ff" }
     elseif ($NoAudio) { Say 'audio: skipped (-NoAudio), so the game will be silent' }
+    elseif ($Kit) { Say 'audio: this PC has nothing that can decode the sound (Windows'' media parts are missing), so the game will be silent' }
     else { Say 'audio: FFmpeg (with the XMA2 decoder) not found, so the game will be silent. Install FFmpeg and run again for sound.' }
     if ($ff -or -not $converted) {
         & $Python @args3
@@ -275,7 +276,7 @@ if ($Web) {
     Write-Host '==========================================================' -ForegroundColor Green
     Write-Host (" Done in {0:N0} min" -f ((Get-Date) - $started).TotalMinutes) -ForegroundColor Green
     Write-Host " Browser: $Dest" -ForegroundColor Green
-    if ($missing -contains 'sound') { Write-Host '   no sound: install FFmpeg ("winget install Gyan.FFmpeg") and run again.' -ForegroundColor Yellow }
+    if ($missing -contains 'sound') { Write-Host '   no sound.' -ForegroundColor Yellow }
     Write-Host '==========================================================' -ForegroundColor Green
     Write-Host ' To play: open the game''s page on the CellLink website in Chrome, Edge or Firefox, press "Web play" and choose this folder.'
     Write-Host " Work files (re-used by the next build): $Work"
