@@ -26,7 +26,7 @@ async function play(browser) {
     await p.drop(opt.folder);
   }
   const asked = Date.now();
-  await p.wait('charlie.running || charlie.ended', 90000);
+  await p.wait('window.charlie && (charlie.running || charlie.ended)', 90000);
   await p.wait(`${FRAME} >= ${+opt.from || 10} || charlie.ended`, 120000);
   const t0 = Date.now(), jobs = [], at = (s, f) => jobs.push(sleep(s * 1000).then(f));
   console.log(`loaded after ${((t0 - asked) / 1000).toFixed(1)} s`);
