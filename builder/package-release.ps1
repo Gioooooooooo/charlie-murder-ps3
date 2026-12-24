@@ -15,7 +15,8 @@
 #>
 param(
     [string]$Out = '',
-    [string]$PythonVersion = '3.13.14'
+    [string]$PythonVersion = '3.13.14',
+    [string]$PythonSha256 = '90b4e5b9898b72d744650524bff92377c367f44bd5fbd09e3148656c080ad907'      # of that version's zip; its programs are signed by the PSF
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -43,8 +44,10 @@ $pyZip = "$Out\obj\python-$PythonVersion-embed-amd64.zip"
 if (-not (Test-Path $pyZip)) {
     Invoke-WebRequest -UseBasicParsing -OutFile $pyZip "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
 }
+$sha = (Get-FileHash $pyZip -Algorithm SHA256).Hash.ToLower()
+if ($sha -ne $PythonSha256) { Remove-Item $pyZip; throw "python-$PythonVersion-embed-amd64.zip is not the expected file (sha256 $sha)" }
 Expand-Archive $pyZip "$dst\builder\python"
-Write-Host ("   sha256 {0}" -f (Get-FileHash $pyZip -Algorithm SHA256).Hash)
+Write-Host "   sha256 ${sha}: OK"
 
 Write-Host '== sources'
 function Put($rel) {

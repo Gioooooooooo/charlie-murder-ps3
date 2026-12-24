@@ -113,7 +113,10 @@ Write-Host '==========================================================' -Foregro
 
 # ---------------------------------------------------------------- inputs
 if (-not $Game) { $Game = Pick-File 'Select your Charlie Murder Xbox Live Arcade package' 'All files (*.*)|*.*' }
-if (-not $Game -or -not (Test-Path -LiteralPath $Game)) { Fail 'drag your Charlie Murder package (or the folder extracted from it) onto "Make Charlie Murder PKG.bat".' }
+if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
+    Fail ('drag your Charlie Murder package (or the folder extracted from it) onto ' +
+          $(if (Test-Path -LiteralPath "$Root\..\Make PS3 Game.bat") { '"Make PS3 Game.bat".' } else { '"Make Charlie Murder PKG.bat".' }))
+}
 $Game = (Resolve-Path -LiteralPath $Game).Path
 if (Test-Path -LiteralPath $Game -PathType Container) {
     if (-not (Test-Path -LiteralPath "$Game\game.exe.xex")) {
@@ -129,11 +132,19 @@ Say "game:   $Game"
 
 $Work = "$Home_\work"
 $stamp = "{0}|{1}|{2}" -f $Game, (Get-Item -LiteralPath $Game).Length, (Get-Item -LiteralPath $Game).LastWriteTimeUtc.Ticks
-# an input.txt that was cut off while it was written is empty: not the same
-function Same-Input { return (Test-Path "$Work\input.txt") -and ("$(Get-Content "$Work\input.txt" -Raw -ErrorAction SilentlyContinue)".Trim() -eq $stamp) }
+# by size and date: a file that was moved or renamed is still the same. One that was cut off while it was written is empty: not the same
+function Same-Input { return (Test-Path "$Work\input.txt") -and ("$(Get-Content "$Work\input.txt" -Raw -Encoding utf8 -ErrorAction SilentlyContinue)".Trim() -replace '^[^|]*') -eq ($stamp -replace '^[^|]*') }
 # the work of a PS3 build from another file stays as it is
-if ($Web -and (Test-Path "$Work\input.txt") -and -not (Same-Input)) { $Work = "$Home_\work-web" }
+if ($Web -and (Test-Path "$Work\gen") -and -not (Same-Input)) {
+    $Work = "$Home_\work-web"
+    Say "work:   $Work, because the work of your PS3 build is from another file"
+}
 $sameGame = Same-Input
+# is the content converted? An older version of this builder wrote its report also when files had failed
+function Test-Converted {
+    $r = "$Work\content\_report.json"
+    try { return (Test-Path $r) -and (Get-Content $r -Raw -Encoding utf8 | ConvertFrom-Json).totals.errors -eq 0 } catch { return $false }      # cut off while it was written
+}
 $drive = Get-PSDrive ($Home_.Substring(0, 1))
 if ($Web) {
     if ((Test-Path -LiteralPath $Game -PathType Container) -and -not (Test-Path -LiteralPath "$Game\Content")) { Fail "$Game has no Content folder: a part of the game is missing." 'changed-copy.folder' }
@@ -144,7 +155,7 @@ if ($Web) {
     if (-not (Test-Path -LiteralPath "$Tools\emscripten_config")) { $need += 420 }
     Show-WebTools
     if (-not ($sameGame -and (Test-Path "$Work\managed\game.exe"))) { $need += $(if (Test-Path -LiteralPath $Game -PathType Container) { 50 } else { 450 }) }
-    if (-not ($sameGame -and (Test-Path "$Work\content\_report.json"))) { $need += 1500 }
+    if (-not ($sameGame -and (Test-Converted))) { $need += 1500 }
     elseif (-not $NoAudio -and -not (Test-Path "$Work\content\sfx\_audio_report.json")) { $need += 700 }
     Assert-Room $Home_ ($need * 1MB) 'the work files'
     # the folder's files are links to the converted ones, but on another drive they are copies
@@ -209,7 +220,7 @@ if ($Web) {
 Step 2 'extract the package and the game code' 'extract'
 $GameFiles = if (Test-Path -LiteralPath $Game -PathType Container) { $Game } else { "$Work\game" }
 if (-not (Test-Path "$Work\managed\game.exe")) {
-    & $Python "$Root\tools\extract_package.py" $Game $Work --xexunpack $XexTool
+    & $Python -X utf8 "$Root\tools\extract_package.py" $Game $Work --xexunpack $XexTool
     if ($LASTEXITCODE) { Fail 'extraction failed: is this the Charlie Murder XBLA package, and does your XEX unpacker work?' 'changed-copy' }
 } else { Say 'already done' }
 if (-not (Test-Path -LiteralPath "$GameFiles\Content")) { Fail "$GameFiles has no Content folder: this does not look like Charlie Murder." 'changed-copy' }
@@ -217,7 +228,7 @@ if (-not (Test-Path -LiteralPath "$GameFiles\Content")) { Fail "$GameFiles has n
 # ---------------------------------------------------------------- 3. content
 Step 3 "convert the content$(if (-not $Web) { ' for the PS3' }) (the longest step)" 'sound'
 $Content = "$Work\content"
-$converted = Test-Path "$Content\_report.json"
+$converted = Test-Converted
 $sound = Test-Path "$Content\sfx\_audio_report.json"      # written after the last bank
 if (-not $converted -or -not $sound) {
     $args3 = @("$Root\tools\convert_content.py", '--game', "$GameFiles\Content", '--out', $Content)
@@ -234,14 +245,17 @@ if (-not $converted -or -not $sound) {
     elseif ($Kit) { Say 'audio: this PC has nothing that can decode the sound (Windows'' media parts are missing), so the game will be silent' }
     else { Say 'audio: FFmpeg (with the XMA2 decoder) not found, so the game will be silent. Install FFmpeg and run again for sound.' }
     if ($ff -or -not $converted) {
-        & $Python @args3
-        if ($LASTEXITCODE) { Fail 'content conversion failed.' $(if ($GameFiles -eq $Game) { 'changed-copy.folder' } else { 'other' }) }      # a package's files were checked
+        & $Python -X utf8 @args3
+        if ($LASTEXITCODE) {
+            Fail ("files of the game could not be converted (""error"" in the lines above says which). They are damaged$(if ($NoAudio -or -not $ff) { '' } else { ', or FFmpeg failed' }):`n" +
+                  "       copy the game from your Xbox 360 again, then start again.") $(if ($GameFiles -eq $Game) { 'changed-copy.folder' } elseif ($NoAudio -or -not $ff) { 'changed-copy' } else { 'other' })
+        }
     }
 } else { Say 'already done' }
 # the effect programs (bloom, colours, blur, water). Every time: it takes seconds, and older work folders have none
 $argsFx = @("$Root\tools\build_effects.py", '--game', "$GameFiles\Content", '--out', $Content)
 if (-not $Web) { $argsFx += @('--cgcomp', '--distro', $Distro) }
-$said = & $Python @argsFx
+$said = & $Python -X utf8 @argsFx
 if ($LASTEXITCODE) { $said | ForEach-Object { Say $_ }; Fail 'building the effect programs failed.' }
 Say ("effects: {0} programs" -f @(Get-ChildItem "$Content\fx\*.params").Count)
 
@@ -270,6 +284,11 @@ if ($Web) {
 
     Step 5 'the folder for the browser' 'folder'
     & $Python -I -X utf8 -u "$Kit\web\webfolder.py" cm $Dest --build $WebBuild --files $GameFiles --content $Content --version $BuilderVersion
+    if ($LASTEXITCODE -eq 3) {      # files that lie here, or in the player's own folder
+        Remove-Item -Recurse -Force $Content, "$Work\game", "$Work\managed" -ErrorAction SilentlyContinue
+        Fail ("some files were damaged since the last time (see above). The work files are deleted now: start again, and they are made anew.`n" +
+              "       If you see this again, your copy of the game is damaged: copy it from your Xbox 360 again.")
+    }
     if ($LASTEXITCODE) { Fail 'the folder was not made (see above). If the game is open in the browser, close it there; then start again.' 'other.open' }
     $missing = @((Get-Content -LiteralPath "$Dest\celllink-web.json" -Raw -Encoding utf8 | ConvertFrom-Json).missing)
     Tell @{ t = 'done'; folder = $Dest; name = $WebName; missing = $missing }
@@ -314,7 +333,7 @@ function Make-Icon($w, $h, $bw, $x0, $out) {
     $g.Clear([System.Drawing.Color]::FromArgb(255, 20, 10, 10))
     $g.InterpolationMode = 'HighQualityBicubic'
     $banner = "$GameFiles\OfferBanner.png"
-    if (Test-Path $banner) {
+    if (Test-Path -LiteralPath $banner) {
         $img = [System.Drawing.Image]::FromFile($banner)
         $bh = [int]($img.Height * $bw / $img.Width)
         $g.DrawImage($img, $x0, [int](($h - $bh) / 2), $bw, $bh)
@@ -347,7 +366,7 @@ Copy-Item "$Icons\ICON0.PNG", "$Icons\PIC0.PNG" $PkgRoot
 Get-ChildItem -LiteralPath $GameFiles -Directory | Where-Object { $_.Name -in 'AvatarAwards', 'character', 'clothes', 'draw', 'food', 'gfx', 'loading', 'map', 'monster', 'scene', 'smashable', 'weapons', 'worldmap' } | ForEach-Object {
     robocopy $_.FullName "$PkgRoot\USRDIR\$($_.Name)" /E /NJH /NJS /NFL /NDL /NP | Out-Null
 }
-Copy-Item "$GameFiles\*.resources" "$PkgRoot\USRDIR\"
+Get-ChildItem -LiteralPath $GameFiles -Filter *.resources -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName "$PkgRoot\USRDIR\" }
 robocopy $Content "$PkgRoot\USRDIR\Content" /E /NJH /NJS /NFL /NDL /NP /XF '_*' '*.fcg' '*.glsl' | Out-Null
 $size = (Get-ChildItem $PkgRoot -Recurse -File | Measure-Object Length -Sum).Sum
 Say ("game folder: {0:N0} MB" -f ($size / 1MB))
@@ -362,21 +381,21 @@ if ($Target -in 'both', 'ps3') {
     if ($LASTEXITCODE -or -not (Test-Path $tmpPkg)) { Fail 'making the .pkg failed (see above).' }
     $final = Join-Path $OutDir $PkgName
     Move-Item $tmpPkg $final -Force
-    $results += ("PS3:   {0} ({1:N0} MB)" -f $final, ((Get-Item $final).Length / 1MB))
+    $results += ("PS3:   {0} ({1:N0} MB)" -f $final, ((Get-Item -LiteralPath $final).Length / 1MB))
 }
 if ($Target -in 'both', 'rpcs3') {
     # RPCS3 boots the same game folder (its EBOOT.BIN is an NPDRM SELF with a free licence)
     $rp = Join-Path $OutDir $RpcsName
-    if (Test-Path $rp) { Remove-Item -Recurse -Force $rp }
+    if (Test-Path -LiteralPath $rp) { Remove-Item -Recurse -Force -LiteralPath $rp }
     New-Item -ItemType Directory -Force "$rp\dev_hdd0\game" | Out-Null
     Move-Item "$Work\pkgroot\$AppId" "$rp\dev_hdd0\game\$AppId"
     @('Charlie Murder for RPCS3, made by the Charlie Murder builder', '',
       'Copy dev_hdd0 into your RPCS3 folder (the one with rpcs3.exe), then start Charlie Murder from RPCS3''s game list.',
       'Online play: the CellLink app sets up this RPCS3 for Quick Match and invites.',
-      'Everything here contains the game: keep it for yourself, never share or upload it.') | Set-Content "$rp\README.txt" -Encoding ascii
+      'Everything here contains the game: keep it for yourself, never share or upload it.') | Set-Content -LiteralPath "$rp\README.txt" -Encoding ascii
     $results += "RPCS3: $rp"
     if ($Rpcs3Dir) {
-        if (-not (Test-Path "$Rpcs3Dir\rpcs3.exe")) { Fail "$Rpcs3Dir has no rpcs3.exe." }
+        if (-not (Test-Path -LiteralPath "$Rpcs3Dir\rpcs3.exe")) { Fail "$Rpcs3Dir has no rpcs3.exe." }
         Write-Host "      installing into $Rpcs3Dir"
         # copies over what is there: saves and CellLink's files in the folder stay
         robocopy "$rp\dev_hdd0" "$Rpcs3Dir\dev_hdd0" /E /NJH /NJS /NFL /NDL /NP | Out-Null

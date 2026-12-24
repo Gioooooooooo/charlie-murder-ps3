@@ -8,6 +8,7 @@ from unittest import mock
 import _paths  # noqa: F401
 
 from tools import extract_package
+from tools.stfs_extract import Stfs
 
 
 class Extract(unittest.TestCase):
@@ -35,6 +36,37 @@ class Extract(unittest.TestCase):
     def test_never_into_the_repository(self):
         with self.assertRaisesRegex(SystemExit, "refusing"):
             self.run_it(os.path.join(extract_package.REPO, "work"))
+
+
+def entry(name, parent=-1, folder=False):
+    return {"name": name, "dir": folder, "consecutive": True, "blocks": 0, "start": 0, "parent": parent, "size": 0}
+
+
+class Names(unittest.TestCase):
+    """the names in a package come from whoever made it: no file may land outside the folder"""
+
+    def extract(self, entries, out):
+        stfs = Stfs.__new__(Stfs)      # without a package file
+        with mock.patch.object(Stfs, "entries", return_value=entries), redirect_stdout(io.StringIO()):
+            stfs.extract(out)
+
+    def test_ordinary_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.extract([entry("Content", folder=True), entry("a b.xnb", 0), entry("Text.de.resources")], d)
+            self.assertTrue(os.path.isfile(os.path.join(d, "Content", "a b.xnb")) and os.path.isfile(os.path.join(d, "Text.de.resources")))
+
+    def test_names_that_lead_out(self):
+        bad = [[entry("../evil.txt")], [entry("..\\evil.txt")], [entry("..", folder=True), entry("evil.txt", 0)], [entry(".. "), entry("evil.txt", 0)],
+               [entry("C:\\evil.txt")], [entry("/evil.txt")], [entry("a.txt:evil")], [entry("")], [entry(".")],
+               [entry("a", 1, True), entry("b", 0, True)], [entry("a", 7)], [entry("a", -5)]]      # and parents that are none
+        for entries in bad:
+            with self.subTest(entries[0]["name"]), tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "out")
+                os.mkdir(out)
+                with self.assertRaises(IOError) as e:
+                    self.extract(entries, out)
+                self.assertIsNone(e.exception.errno)      # so extract_package says that the package is damaged
+                self.assertEqual((os.listdir(d), os.listdir(out)), (["out"], []))
 
 
 if __name__ == "__main__":
