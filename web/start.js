@@ -212,6 +212,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
   if (/^(localhost|127\.0\.0\.1|.+\.localhost)$/.test(location.hostname)) for (const [k, v] of new URLSearchParams(top.location.search)) if (k.startsWith('CM_')) env[k] = v;
 
   (async () => {
+    await (keeper = twice(thread, address('files')));         // not below: the saves are all right if this script can't be loaded
     try {
       unlock = await lock(`celllink-save-${account}-cm`);
       if (finished) return unlock();
@@ -247,7 +248,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     const hidden = () => { Atomics.store(ctl, HIDDEN, document.hidden ? 1 : 0); if (document.hidden) worker.postMessage({ hidden: true }); };
     document.addEventListener('visibilitychange', hidden, { signal: closed.signal });
     hidden();
-    input(pad, () => { if (gain.context.state === 'suspended') gain.context.resume(); }, closed.signal);
+    input(pad, () => { if (gain.context.state === 'suspended') gain.context.resume().catch(() => { }); }, closed.signal);          // no sound device: the next key asks again
     sound(address('worklet'), ring, gain).catch(e => { trace.log.push('no sound: ' + e); if (!finished) note('sound', 'The game has no sound. Leave it and start it again.'); });
   })().catch(e => {
     const why = String(e && e.stack || e);

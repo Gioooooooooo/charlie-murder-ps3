@@ -21,7 +21,7 @@ async function fail(x) {
   let code = x && typeof x.code === 'string' && x.code;
   if (!code) {                           // when the graphics card is gone the game can fail before the browser says why
     await new Promise(ok => setTimeout(ok, 100));
-    code = gl && gl.isContextLost() ? 'gpu-lost' : full ? 'memory' : 'game';
+    code = gl && gl.isContextLost() ? 'gpu-lost' : full || x === 'out of memory' ? 'memory' : 'game';          // Firefox throws these words, no Error
   }
   const why = String(x && (x.stack || x.message) || x), more = x && x.message && !why.includes(x.message) ? `${x}\n` : '';          // Firefox's stack leaves out what the error says
   postMessage({ type: 'error', code, text: code === 'folder' ? x.message : undefined, detail: x && x.errno ? `file system error ${x.errno}` : more + why });

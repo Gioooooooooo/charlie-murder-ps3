@@ -241,7 +241,7 @@ test('a browser without private files keeps them in the database, as before', as
   assert.equal(pc.opened, 0);
 });
 
-test('a database that cannot be read: no answer that says "nothing", but it does not matter once there is a copy', async () => {
+test('a database that cannot be read: no answer that says "nothing", but it does not matter once a copy has saves', async () => {
   for (const at of ['databases', 'open', 'readonly']) {
     const pc = browser(), one = [save(GAME, 5, 1, 0)];
     pc.database = new Map([[GAME, bytes(5)]]);
@@ -254,6 +254,13 @@ test('a database that cannot be read: no answer that says "nothing", but it does
     assert.deepEqual(await find(pc), { entries: one, old: false }, at);
     pc.bad = {};
     assert.deepEqual(await find(pc), { entries: [save(GAME, 6, 2, 0)], old: true }, at);
+    const left = browser();                                                         // somebody left before the game had saved anything, and has played with the scripts from before since
+    await visit(left, [save(KEY, 32, 7)]);
+    left.database = new Map([[GAME, bytes(5)]]);
+    left.bad[at] = () => { throw problem('UnknownError'); };
+    assert.match((await find(left)).refused, /UnknownError/, at);                   // else the game would begin anew, and what it saves then would count for ever
+    left.bad = {};
+    assert.deepEqual(await find(left), { entries: one, old: true }, at);
   }
   const pc = Object.assign(browser(), { blind: true, database: new Map([[GAME, bytes(5)]]) });          // Firefox before 126 can't say which ones there are
   assert.deepEqual(await find(pc), { entries: [save(GAME, 5, 1, 0)], old: true });

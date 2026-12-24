@@ -204,6 +204,7 @@ test('leaving while the game still starts', async () => {
 test('a game that does not answer', async () => {
   const g = await start(), stopped = g.game.stop();
   assert.ok(g.limits.every(l => l.ms < 10000 || l.ms === 20000));                   // after 10 s the website takes the frame away
+  assert.ok(g.limits.some(l => l.ms === 9000));                                     // and the last save's time counts from now, not from the end of the wait for the game
   end(g, 8000);
   await stopped;
   assert.deepEqual(g.reports.map(r => r.type), ['ended']);
@@ -219,9 +220,35 @@ test('a script that the website turns away is asked for once more', async () => 
   quiet.say({ type: 'ended' });
   await quiet.game.stop();
   assert.deepEqual([quiet.asked.worklet, quiet.reports.map(r => r.text ?? r.type)], [2, ['The game has no sound. Leave it and start it again.', '', 'ended']]);
-  for (const [name, code] of [['worker', 'game'], ['files', 'saves']]) {
+  for (const name of ['worker', 'files']) {
     const none = await start({ refused: { [name]: 2 } });
-    assert.deepEqual([none.asked[name], none.given, none.keeper, none.reports.map(r => [r.type, r.code, r.detail])], [2, null, null, [['error', code, `${name}#2 can't be loaded`]]]);
+    assert.deepEqual([none.asked[name], none.given, none.keeper, none.reports.map(r => [r.type, r.code, r.detail])], [2, null, null, [['error', 'game', `${name}#2 can't be loaded`]]]);
+  }
+});
+
+test("the browser stops the sound: the game must not wait for it, and goes on when the sound can't come back", async () => {
+  const g = await start(), { ring, gain: { context } } = g.game.trace;
+  let asked = 0;
+  await until(() => g.sound);
+  ring.ctl[2] = 1;                                                                  // as web/worklet.js does when it plays
+  context.state = 'suspended';
+  context.onstatechange();
+  assert.equal(ring.ctl[2], 0);
+  context.resume = async () => { asked++; throw new Error('InvalidStateError'); };
+  for (const type of ['keydown', 'keyup']) g.events.dispatchEvent(Object.assign(new Event(type), { code: 'KeyX' }));
+  await sleep(100);                                                                 // a refusal that nobody catches ends the game on the website, and this test
+  assert.ok(asked);
+  g.say({ type: 'ended' });
+});
+
+test('no memory for the game', async () => {                                       // Chromium's error, and what Firefox throws
+  const source = fs.readFileSync(path.join(__dirname, '..', 'worker.js'), 'utf8') + '\nreturn onmessage;';
+  for (const why of [new RangeError('Cannot allocate Wasm memory for new instance'), 'out of memory']) {
+    const said = [], self = {}, begin = new Function('self', 'onmessage', 'postMessage', 'importScripts', 'openFiles', 'WebAssembly', source)(
+      self, null, m => said.push(m), () => { if (self.Module) self.Module.instantiateWasm({}); }, async () => new Map(), { instantiate: async () => { throw why; } });
+    begin({ data: { ctl: new Int32Array(2), files: {} } });
+    await until(() => said.at(-1).type === 'error');
+    assert.equal(said.at(-1).code, 'memory');
   }
 });
 
@@ -293,4 +320,18 @@ test('the folder: its handle, or in Firefox the list of its files', async () => 
   await assert.rejects(file.later(0, 3), gone);
   assert.throws(() => file.now(0, 3), gone);
   delete globalThis.FileReaderSync;
+});
+
+test('a file of more than 32 MB is read in blocks, and every byte comes from its place', async () => {
+  const all = new Uint8Array((32 << 20) + 5000).map((_, i) => Math.imul(i, 2654435761) >>> 24), node = { stream_ops: {} };
+  const get = (from, to) => all.slice(from, to).buffer, part = (from, to) => ({ size: to - from, bytes: () => get(from, to), arrayBuffer: async () => get(from, to),
+    slice: (a, b) => { assert.ok(b - a <= 65536, `${b - a} bytes at once`); return part(from + a, from + b); } });
+  const { openFiles, mountTitle } = new Function('self', 'FileReaderSync', fs.readFileSync(path.join(__dirname, '..', 'files.js'), 'utf8') + '\nreturn { openFiles, mountTitle };')({ onmessage() { } }, class { readAsArrayBuffer(p) { return p.bytes(); } });
+  mountTitle({ mkdir() { }, create: () => node }, await openFiles({ files: new Map([['title/a.cmwb', part(0, all.length)]]), root: 'title' }, [['a.cmwb', all.length]], () => { }), () => { });
+  for (const [at, n] of [[0, 100], [65530, 20], [200000, 150000], [65536 * 9, 65536], [65536 * 10, 9000], [all.length - 10, 50]]) {
+    await sleep(5);                                                                 // the next blocks come meanwhile
+    const heap = Buffer.alloc(n + 7), got = node.stream_ops.read({}, heap, 7, n, at);
+    assert.equal(got, Math.min(n, all.length - at));
+    assert.ok(heap.subarray(7, 7 + got).equals(Buffer.from(all.subarray(at, at + n))), `${n} bytes at ${at}`);
+  }
 });

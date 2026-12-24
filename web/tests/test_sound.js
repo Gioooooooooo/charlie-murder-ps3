@@ -7,13 +7,15 @@ let Ring;
 new Function('registerProcessor', 'AudioWorkletProcessor', SOURCE)((name, c) => { Ring = c; }, class { });
 
 /** Plays `seconds`. picture(ms): how long the game takes until its next picture; ahead(ms): how far it mixes then; burst: frames that the browser wants at once; from: what the
-    counters start with. sample(n): what the game mixes, frame n's number if it isn't given. heard: every frame that was played in full voice, and the frame it should be. */
+    counters start with. sample(n): what the game mixes, frame n's number if it isn't given. Gives played: how many frames came in full voice, and wrong: how many of them were
+    not the ones they should be. */
 function play({ seconds = 60, picture = () => 1000 / 60, ahead = () => 60, burst = 480, from = 0, sample }) {
   const ctl = new Int32Array(new SharedArrayBuffer(16)).fill(from, 0, 2), data = new Float32Array(new SharedArrayBuffer(FRAMES * 8));
   const node = new Ring({ processorOptions: { ctl, data, frames: FRAMES } }), out = [new Float32Array(128), new Float32Array(128)];
   let game = 0, device = 0, owed = 0, mixed = 0, last = 0;
   const r = { node, holes: () => ctl[3], played: 0, wrong: 0, jump: 0, least: Infinity, most: 0, ahead: [] };
   const mix = want => {
+    assert.ok(((ctl[0] - ctl[1]) | 0) >= 0, 'the game takes this for a browser without sound');
     for (; ((ctl[0] - ctl[1]) | 0) < want * MS; ctl[0] = (ctl[0] + BLOCK) | 0) {
       for (let i = 0, at = (ctl[0] >>> 0) % FRAMES * 2; i < BLOCK; i++, at += 2) { data[at] = sample ? sample(mixed) : mixed + 1; data[at + 1] = -data[at]; mixed++; }
     }
@@ -49,6 +51,7 @@ test('a picture of 80 ms is not heard, not even in a game that has run well for 
 test('the sound comes 100 ms after it was mixed while all is well', () => {
   const r = play({ seconds: 60 });
   assert.equal(r.holes(), 0); assert.equal(r.ahead.at(-1), 40); assert.ok(r.most <= 60 + 60 + BLOCK / MS, `${r.most} ms wait`);
+  assert.equal(Math.max(...play({ ahead: t => t % 9000 < 400 ? 400 : 60 }).ahead), 60);           // nor later after a level has loaded
 });
 test('after its first hole a game that is late again and again gets the time it needs, 200 ms at most, and loses it when it is well', () => {
   const r = play({ seconds: 60, picture: slow(30, 170) });
@@ -62,6 +65,9 @@ test('a hole begins and ends without a crack', () => {
   assert.ok(r.holes() > 5); assert.ok(r.jump < 0.031, `a step of ${r.jump}`);
 });
 test('a browser that has no sound yet, or none any more: the game must not wait for it', () => {
-  const r = play({ seconds: 1 });
-  assert.equal(r.node.ctl[2], 1);                                                       // only its page sets that back (web/start.js)
+  const { node } = play({ seconds: 1 }), { ctl } = node;
+  assert.equal(ctl[2], 1);
+  ctl[2] = 0;                                                                           // as its page does when the browser stops the sound (web/start.js)
+  node.process(null, [[new Float32Array(128), new Float32Array(128)]]);
+  assert.equal(ctl[2], 1);
 });

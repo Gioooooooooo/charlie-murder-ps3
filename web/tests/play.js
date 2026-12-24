@@ -62,7 +62,7 @@ async function play(browser) {
   fs.writeFileSync(path.join(out, 'frames.json'), JSON.stringify(rows));
   const { state, ring, peak } = await js(`(() => { const { gain, ring } = charlie.game.trace, a = new Float32Array(2048), m = new AnalyserNode(gain.context); gain.connect(m);
     return new Promise(ok => setTimeout(() => { m.getFloatTimeDomainData(a); ok({ state: gain.context.state, ring: [...ring.ctl], peak: Math.max(...a.map(Math.abs)) }); }, 200)); })()`);
-  console.log(`sound ${state}, ${ring[0] - ring[1]} frames ahead, ${ring[3]} underruns, peak ${peak.toFixed(3)}`);
+  console.log(`sound ${state}, ${ring[0] - ring[1]} frames ahead besides the 40 to 200 ms that worklet.js keeps back, ${ring[3]} underruns, peak ${peak.toFixed(3)}`);
   const last = stats.at(-1), mb = v => (v / 1048576).toFixed(0);
   console.log(`${rows.length} pictures, ${last.draws.toFixed(0)} draws and ${last.sprites.toFixed(0)} sprites in the last second, textures ${mb(last.textures)} MB, heap ${mb(last.heap)} MB, memory ${mb(last.memory)} MB, ${last.reads} reads of ${mb(last.bytes)} MB`);
   ['since the one before', 'in the game', 'WebGL', 'collecting', 'sound', 'uploads', 'files'].forEach((name, i) => {

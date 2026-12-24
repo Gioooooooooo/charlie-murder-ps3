@@ -147,6 +147,12 @@ test('a lost graphics card ends the game', async () => {
   page.errors.length = 0;
 });
 
+test('a folder whose module is damaged', async () => {
+  const folder = `{ getFileHandle: async name => ({ getFile: async () => new Blob([name === 'celllink-web.json' ? '{"game":"cm","wasm":{"path":"charlie.wasm"}}' : 'cut off']) }) }`;
+  await page.js(`charlie.play({ folder: ${folder} })`);
+  assert.match(await page.js(STATE), /^The game's code can't be loaded\./);
+});
+
 test('each script that an overloaded website turns away is asked for once more', async () => {
   const asked = {}, website = http.createServer((q, r) => {
     const [, script] = q.url.match(/charlie-1\/(worker|files|loader|worklet)/) || [];
@@ -176,4 +182,5 @@ test('from a folder dropped on the page', { skip: !FOLDER }, async () => {
   assert.equal(await page.js('charlie.ended'), null);
   await page.shot(path.join(OUT, 'folder.jpg'));
   console.log((await page.js(LOG)).split('\n').filter(l => l.startsWith('web:')).join('\n'), await stop());
+  assert.match(await page.js(STATE), /^The game has ended\. \nDrop the folder on the page again to start it again\./);
 });

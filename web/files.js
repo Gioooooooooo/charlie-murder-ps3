@@ -14,7 +14,7 @@ const KEPT = 3200 << 10, WHOLE = 32 << 20, BLOCK = 1 << 16, BLOCKS = 48, AHEAD =
 const fileStats = { reads: 0, bytes: 0, ms: 0 };
 
 const folderError = text => Object.assign(new Error(text), { code: 'folder' });
-const unreadable = name => folderError(`"${name}" can't be read any more. Choose the folder again.`);
+const unreadable = (name, what = 'Choose the folder again.') => folderError(`"${name}" can't be read any more. ${what}`);
 
 // a file: { size, now(from, to), later(from, to) }; both give a Uint8Array, later without holding up the game
 function fromFolder(name, file) {
@@ -26,7 +26,7 @@ function fromFolder(name, file) {
   };
 }
 function fromServer(name, size, url) {
-  const range = (from, to) => `bytes=${from}-${to - 1}`;
+  const range = (from, to) => `bytes=${from}-${to - 1}`, gone = () => unreadable(name, 'Start web/serve.py again.');
   return {
     size,
     now(from, to) {
@@ -35,15 +35,15 @@ function fromServer(name, size, url) {
         x.open('GET', url, false);
         x.responseType = 'arraybuffer';
         x.setRequestHeader('Range', range(from, to));
-        try { x.send(); } catch (e) { if (tries === 3) throw unreadable(name); continue; }
-        if (x.status !== 206) throw unreadable(name);
+        try { x.send(); } catch (e) { if (tries === 3) throw gone(); continue; }
+        if (x.status !== 206) throw gone();
         return new Uint8Array(x.response);
       }
       return new Uint8Array(0);
     },
     async later(from, to) {
       const r = await fetch(url, { headers: { Range: range(from, to) } });
-      if (r.status !== 206) throw unreadable(name);
+      if (r.status !== 206) throw gone();
       return new Uint8Array(await r.arrayBuffer());
     },
   };
@@ -256,10 +256,10 @@ function keepSaves() {
     try {
       await open(path, files);
       for (const file of files) { const c = await read(file); if (c && !(good && good.number > c.number)) good = c; }
-      const before = await fromDatabase().catch(e => { if (good) return []; throw e; }), now = stateOf(before);
+      const some = !!good && good.entries.some(isSave), before = await fromDatabase().catch(e => { if (some) return []; throw e; }), now = stateOf(before);
       // seen 0: a player who had no saves there. Then the scripts from before had nothing to go on from either, and what they wrote is a new beginning. It doesn't
-      // count, unless this copy has no saves at all. While the database can't be opened, the copy counts; what those scripts wrote is found later, in place of it
-      const old = !good || !!now && now !== good.seen && (!!good.seen || !good.entries.some(isSave)), entries = old ? before : good.entries;
+      // count, unless this copy has no saves at all. While the database can't be opened, a copy with saves counts; what those scripts wrote is found later, in place of it
+      const old = !good || !!now && now !== good.seen && (!!good.seen || !some), entries = old ? before : good.entries;
       key = entries.find(e => !isSave(e));
       [copies, last, seen] = [files, good, old ? now : good.seen];
       return { entries, old: files.length > 0 && old && entries.length > 0 };
