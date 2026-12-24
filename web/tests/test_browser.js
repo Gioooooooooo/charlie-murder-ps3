@@ -10,14 +10,33 @@ const [OUT, FOLDER] = process.argv.slice(2), HOME = 'http://127.0.0.1:8362/?', F
 const START = 'CM_INPUT=1250-1255:START', NEW_GAME = START + [13, 14, 15, 16, 17].map(n => `;${n}00-${n}05:A`).join('');
 const OPTIONS = START + [1300, 1320, 1340, 1360].map(n => `;${n}-${n + 5}:DOWN`).join('') + ';1400-1405:A;1500-1505:B';
 const FRAME = 'charlie.game.trace.stats.at(-1)?.frame', LOG = 'charlie.game.trace.log.join("\\n")';
-const stored = work => `new Promise((ok, no) => { const r = indexedDB.open('celllink-saves'); r.onerror = no; r.onsuccess = () => { try {
-  const files = r.result.transaction('files', 'readwrite').objectStore('files'), done = x => { r.result.close(); ok(x); }; ${work} } catch (e) { no(e); } }; })`;
-const SAVES = stored("const names = files.getAllKeys(), all = files.getAll(); all.onsuccess = () => done(Object.fromEntries(names.result.map((n, i) => [n, all.result[i].join()])));");
-const GAME = '/save/guest/cm/Game_Data/game.sav', SETTINGS = '/save/guest/cm/Game_Data/settings.sav';
-const MARK = stored(`files.get('${SETTINGS}').onsuccess = e => { const b = e.target.result; b[0] = 1; b[4] = 0; files.put(b, '${SETTINGS}').onsuccess = () => done(); };`);
+const GAME = '/save/guest/cm/Game_Data/game.sav', SETTINGS = '/save/guest/cm/Game_Data/settings.sav', KEY = '/save/guest/cm/net_install.bin';
 fs.mkdirSync(OUT, { recursive: true });
 
-let browser, page, saves;
+/** In the page: what web/files.js has of this account's saves while no game runs, { path: bytes as text }, asked as the website's saves.js asks it. change(all): what is to be
+    stored in their place. */
+const ask = async (account, change) => {
+  const w = new Worker('/play/charlie-1/files.js'), saves = ['save', account, 'cm'];
+  const answer = write => new Promise((ok, no) => { w.onerror = no; w.onmessage = ({ data }) => { if ('tick' in data) return; if (data.refused) no(new Error(data.refused)); else ok(data); }; w.postMessage({ saves, write }); });
+  try {
+    const all = Object.fromEntries((await answer()).entries.map(([name, e]) => [name, e.contents]));
+    if (change) { change(all); await answer({ entries: Object.entries(all).map(([name, contents]) => [name, { timestamp: 1, contents }]) }); }
+    return Object.fromEntries(Object.entries(all).map(([name, b]) => [name, b.join()]));
+  } finally { w.terminate(); }
+};
+/** In the page: puts the guest's saves where they were before web/files.js kept them in files, in the browser's database. */
+const before = async all => {
+  const db = await new Promise((ok, no) => { const r = indexedDB.open('celllink-saves', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+  const t = db.transaction('files', 'readwrite');
+  for (const name in all) t.objectStore('files').put(Uint8Array.from(all[name].split(',')), name);
+  await new Promise((ok, no) => { t.oncomplete = ok; t.onabort = no; });
+  db.close();
+  await (await navigator.storage.getDirectory()).removeEntry('save', { recursive: true });
+};
+const FULL = "Your game can't save: this PC may have too little free disk space.", STATE = "document.getElementById('state').textContent";
+
+let browser, page;
+const saves = (account, change) => page.js(`(${ask})('${account}', ${change})`);
 test.before(async () => { browser = await open(OUT); });
 test.after(() => browser.close());
 
@@ -52,9 +71,9 @@ test('to a level, with sound', async () => {
 
 test('the saves are stored, and a second start and a second visit find them', async () => {
   console.log(await stop());
-  await page.js(MARK);                                          // another colour of blood, in a new file it is 0; and a 0 where the game always writes a 1
-  saves = await page.js(SAVES);
-  assert.deepEqual(Object.keys(saves).sort(), [GAME, SETTINGS, '/save/guest/cm/net_install.bin']);
+  // another colour of blood, in a new file it is 0; and a 0 where the game always writes a 1
+  const all = await saves('guest', all => { const b = all['/save/guest/cm/Game_Data/settings.sav']; b[0] = 1; b[4] = 0; });
+  assert.deepEqual(Object.keys(all).sort(), [GAME, SETTINGS, KEY]);
   await page.js("charlie.play({ http: '/folder/' })");
   await running();
   console.log(await stop());
@@ -62,31 +81,30 @@ test('the saves are stored, and a second start and a second visit find them', as
   await running();
   assert.ok(await page.js("charlie.reports.includes('box')"));
   console.log(await stop());
-  assert.deepEqual(Object.keys(await page.js(SAVES)).filter(n => !(n in saves)), ['/save/7/cm/net_install.bin']);
+  assert.deepEqual([await saves('guest'), Object.keys(await saves('7'))], [all, ['/save/7/cm/net_install.bin']]);
+  await page.js(`(${before})(${JSON.stringify(all)})`);         // and this is a player from before
   await page.go(HOME + FAST + OPTIONS);
   await sleep(500);
   await running();
   await page.wait(FRAME + ' > 1600', 120000);
   console.log(await stop());
-  const now = await page.js(SAVES);
-  saves[SETTINGS] = saves[SETTINGS].replace(/^1,0,0,0,0,/, '1,0,0,0,1,');       // read, and written again
-  for (const n in saves) assert.equal(now[n], saves[n], n);
+  all[SETTINGS] = all[SETTINGS].replace(/^1,0,0,0,0,/, '1,0,0,0,1,');           // read, and written again
+  assert.deepEqual(await saves('guest'), all);
 });
 
-test('a save that the browser refuses is stored later, also when it has closed the database meanwhile', async () => {
-  const origin = HOME.slice(0, -2), clear = () => page.send('Storage.clearDataForOrigin', { origin, storageTypes: 'indexeddb' });
-  await clear();                                                // the browser also forgets how much room it saw a moment ago
-  await page.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1 });
+test('a save that the browser refuses is stored later', async () => {
+  const origin = HOME.slice(0, -2), room = limit => page.send('Storage.overrideQuotaForOrigin', { origin, ...limit });
+  await page.js("navigator.storage.getDirectory().then(d => d.removeEntry('save', { recursive: true }))");
+  await page.send('Storage.clearDataForOrigin', { origin, storageTypes: 'indexeddb' });
   await page.go(HOME + FAST + OPTIONS);
   await sleep(500);
   await running();
-  await page.wait("document.getElementById('state').textContent === \"Your game can't save. Free some space on this PC.\"");
-  await page.wait(FRAME + ' > 1700', 120000);                   // the settings are written by then,
-  await sleep(500);                                             // and refused as well
-  await clear();                                                // closes every connection
-  await page.send('Storage.overrideQuotaForOrigin', { origin });
+  await room({ quotaSize: 1 });
+  await page.wait(`${STATE} === "${FULL}"`);
+  await room();
+  await page.wait(`${STATE} !== "${FULL}"`, 10000);             // it tries again by itself
   console.log(await stop());
-  assert.deepEqual(Object.keys(await page.js(SAVES)), [GAME, SETTINGS]);
+  assert.deepEqual(Object.keys(await saves('guest')).sort(), [GAME, SETTINGS, KEY]);
 });
 
 test('a hidden tab keeps the time of the clock, and its saves', async () => {
@@ -134,7 +152,7 @@ test('each script that an overloaded website turns away is asked for once more',
   await other.key('KeyR', true);
   await other.key('KeyR', false);
   await other.wait('charlie.game.trace.ring.ctl[2]', 10000);     // it plays
-  assert.deepEqual(asked, { worker: 2, files: 2, loader: 2, worklet: 2 });
+  assert.deepEqual(asked, { files: 3, worker: 2, loader: 2, worklet: 2 });         // files.js keeps the saves too, in a worker of its own
   await other.close();
   await page.front();
   website.close();

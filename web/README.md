@@ -36,7 +36,7 @@ needs. A player's folder that is dropped on the page plays from there instead.
 F or a double click is full screen; there Esc leaves it, and Backspace is Back. Gamepads work too. Keys and gamepads all play player 1,
 the only one this port has a profile for. Browsers start sound only after a key or a click, so with a gamepad alone the page may ask for one.
 
-Saves are kept by the browser (IndexedDB) for this address. Clearing the site's data deletes them.
+Saves are kept by the browser for this address, in its private files. Clearing the site's data deletes them.
 
 `build.py --stage managed,c,wasm` picks stages, `--jobs` the parallel compiles, and `--quick` links in seconds without
 the final optimiser, for development.
@@ -75,7 +75,7 @@ after the last of these, and at once at any other 4xx: then the player may not h
 | --- | --- |
 | `start.js` | the page's side: saves, sound, keys and gamepads, starting and ending |
 | `worker.js` | runs the game in a worker that owns the canvas, one call a display frame |
-| `files.js` | the title folder as a read-only file system over the player's folder (or HTTP), and the saves |
+| `files.js` | the title folder as a read-only file system over the player's folder (or HTTP); and, in a worker of its own, the saves |
 | `cmgfx_web.c` | the `cmgfx` graphics interface on WebGL 2. Draws go into a list; a frame's vertices are uploaded once. DXT textures go to the GPU as they are, so the browser must have S3TC |
 | `cmaudio_web.c`, `worklet.js` | mixes with the shared `cmaudio.c` into a ring in shared memory; plays the ring |
 | `net_web.c` | network play: packets and texts go through a block of shared memory to the website's own worker, which talks to its server and relay |
@@ -94,21 +94,28 @@ after the last of these, and at once at any other 4xx: then the player may not h
 - **One thread.** The sound streams that have a thread of their own elsewhere are read by `cma_stream_poll`. When a level loads in
   an online game, the game waits for the others inside one frame, for up to 20 s: sound goes on, the picture stands still.
 - **Exceptions** are setjmp/longjmp, on WebAssembly's own exception handling.
-- **Saves** live in memory while the game runs. Each file goes to the browser's storage as soon as the game has closed it. One that the
-  browser refuses, because the disk is full, is tried again with the next one and at the end. An account gets 16 MB: the module comes from
-  the player's folder, and must not be able to fill the space that all accounts share.
+- **Saves** live in memory while the game runs. As soon as the game has closed one, all of them are stored: as one file in the browser's private file
+  system, `/save/<account>/cm/a` or `b` in turn, read back after writing. So the last good copy stays until there is a better one. What the
+  browser refuses, because the disk is full, is tried again after 5 s, with the next save and at the end, and the player reads about it as long as it is so.
+  `files.js` has the format; a website can read the files, and writes them with `files.js` while no game runs.
+- **Why not in the browser's database (IndexedDB):** of a write that a full disk refuses, Chromium leaves half a record at the end of the log that all databases
+  of a website share, and writes on behind it; at the next opening it takes that for damage and deletes them all (measured with 158, repaired in 161). So the
+  database is only read: for saves from before, and for what the player has done since then with the scripts from before. Firefox has no private files in a private
+  window, so there the saves still go to the database.
+- **An account gets 16 MB of saves:** the module comes from the player's folder, and must not be able to fill the space that all accounts share.
 
 ## Testing
 
 ```powershell
 node web/tests/test_start.js
 node web/tests/test_files.js
+node web/tests/test_saves.js
 node web/tests/test_set.js <build folder> <extracted package> <converted content>
 node web/tests/test_online.js <build folder> <extracted package> <converted content> <CellLink's server folder>
 ```
 
-The first two need no game: one checks what the website relies on in `start.js`, the other what `files.js` does when a server's line breaks. The others
-run the real game in Node, without picture and sound: one from a player's folder or a server to a level, its saves, stopping, a script that is turned away,
+The first three need no game: they check what the website relies on in `start.js`, what `files.js` does when a server's line breaks, and how it keeps the saves on a
+disk that is full, or whose files are damaged or held by another tab. The others run the real game in Node, without picture and sound: one from a player's folder or a server to a level, its saves, stopping, a script that is turned away,
 damaged files, a lack of memory, a hidden tab and displays of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
 repository.
 

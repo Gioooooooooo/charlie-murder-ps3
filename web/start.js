@@ -1,5 +1,5 @@
 // start.js: Charlie Murder in a page. The page (the website's, or web/page.js here) has checked the player's folder and compiled the
-// module in it; this script does the rest: the saves, the thread that runs the game (web/worker.js), sound, keys and gamepads.
+// module in it; this script does the rest: the saves (web/files.js keeps them), the thread that runs the game (web/worker.js), sound, keys and gamepads.
 //
 //   CellLinkGames.cm.needs = { imports, exports }    what web/build.py's loader offers a module, and what it expects of it
 //   CellLinkGames.cm.start({ canvas, module, manifest, source, names, account, volume, files, report }) -> a promise of { stop(), volume(v), trace }
@@ -7,8 +7,8 @@
 //     names     { handle, ... } of a player who is signed in, or null: no network        account  whose saves; 'guest' without one
 //     files     the addresses of this folder's other scripts, by 'charlie-1/<name>'
 //     report(type, fields)   box { buffer, base }, progress { step, done, total, text }, running, stats { fps, ms }, message { text, keep }: until
-//                            another one or an empty text, and still so when the game has ended. And at the end, when everything is saved,
-//                            error { code, text, detail } or ended
+//                            another one or an empty text. One that still holds when the game has ended says that the saves are not kept, and an error's
+//                            text then says it too. And at the end, after the last try to save, error { code, text, detail } or ended
 //     stop()    ends the game as a console's system menu does: the others hear a goodbye, and what the game hasn't saved by itself is lost.
 //               Resolves after the last report        trace  { log, stats, ring, gain } for tests
 //
@@ -33,51 +33,27 @@ const needs = {
   exports: '__indirect_function_table __main_argc_argv __wasm_call_ctors _emscripten_stack_alloc memory xna_web_fetched xna_web_frame xna_web_stats'.split(' '),
 };
 
-const SAVES = 'celllink-saves', STORE = 'files', INSTALL_KEY = 'net_install.bin';
-const LOCK_WAIT = 10000, STOP_WAIT = 8000, AGAIN = 2000;       // ms; the page takes the frame away after 10 s
+const INSTALL_KEY = 'net_install.bin';
+const LOCK_WAIT = 10000, STOP_WAIT = 8000, LAST = 9000, AGAIN = 2000;         // ms; the page takes the frame away after 10 s
+const SILENT = 20000, REFUSED = 5000;                         // ms: so long web/files.js may say nothing about the saves; until the next try to store them
 const MOST = 16 << 20;                                        // bytes of saves for an account; the game's own take 26 KB
 const STOP = 0, HIDDEN = 1, LINE = 2;                         // the words of ctl (web/worker.js)
 const TEXTS = {
   'gpu-none': "This PC's graphics card or driver can't run this game in the browser. Update the driver and switch on graphics acceleration in the browser's settings.",
   'gpu-lost': 'The graphics card stopped answering, so the game had to stop. Your saves are kept.',
   memory: "There isn't enough free memory for the game. Close other programs and try again.",
-  saves: "Your saves couldn't be read. Close other tabs with this game and try again.",
+  saves: "Your saves couldn't be read. Close other tabs with this game, make sure that this PC has free disk space, and try again.",
   game: 'The game stopped because of an error. Your saves are kept.',
 };
+const FULL = "Your game can't save: this PC may have too little free disk space.", MANY = "Your game can't save. Remove your saves from this browser to make room.";
 const DOWN = "The connection to your game's files is down. Trying again…", SLOW = 'The game loads its files from the server. It goes on in a moment.',
   LONG = 'The game still waits for its files. Your connection is slow or down.';
-const shared = (Type, n) => new Type(new SharedArrayBuffer(n * 4));
+const shared = (Type, n) => new Type(new SharedArrayBuffer(n * 4)), wait = ms => new Promise(ok => setTimeout(ok, ms));
 /** Loads a script, and once more if that fails: while the website is asked for too much, it turns some requests away. The browser remembers
     which sound script failed and doesn't ask for that address again, so the second one differs in what no server sees. */
-const twice = (load, address) => load(address).catch(() => new Promise(ok => setTimeout(ok, AGAIN)).then(() => load(address + '#2')));
-
-// ---- saves: one entry for each file, '/save/<account>/cm/<name>' -> its bytes
-
+const twice = (load, address) => load(address).catch(() => wait(AGAIN).then(() => load(address + '#2')));
 /** Holds the lock until the function it gives is called. */
 const lock = name => new Promise((ok, no) => navigator.locks.request(name, { signal: AbortSignal.timeout(LOCK_WAIT) }, () => new Promise(free => ok(free))).catch(no));
-
-/** The results of one transaction, over a connection of its own: the browser may close one at any time, for example after a write on a full disk. */
-async function transact(mode, work) {
-  const db = await new Promise((ok, no) => {
-    const r = indexedDB.open(SAVES, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => no(r.error);
-  });
-  try {
-    return await new Promise((ok, no) => {
-      const t = db.transaction(STORE, mode, { durability: 'strict' }), requests = work(t.objectStore(STORE));
-      t.oncomplete = () => ok(requests.map(r => r.result));
-      t.onabort = () => no(t.error);
-    });
-  } finally { db.close(); }
-}
-const readAll = async place => {
-  const range = IDBKeyRange.bound(place, place.slice(0, -1) + '0', false, true);       // '0' follows '/'
-  const [names, bytes] = await transact('readonly', files => [files.getAllKeys(range), files.getAll(range)]);
-  return names.map((n, i) => [n.slice(place.length), bytes[i]]);
-};
-const write = (name, bytes) => transact('readwrite', files => [files.put(bytes, name)]);
 
 // ---- sound
 
@@ -136,7 +112,7 @@ function input(pad, touched, signal) {
 
 // ---- the game
 
-/** The game's thread, as soon as its script is there. */
+/** A thread, as soon as its script is there. */
 const thread = address => new Promise((ok, no) => {
   const worker = new Worker(address);
   worker.onmessage = () => ok(worker);
@@ -148,7 +124,8 @@ async function start({ canvas, module, manifest, source, names, account, volume,
   const ctl = shared(Int32Array, 3), pad = shared(Int32Array, 7), ring = { ctl: shared(Int32Array, 4), data: shared(Float32Array, 65536 * 2), frames: 65536 };
   const closed = new AbortController(), gain = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }).createGain();
   const trace = { log: [], stats: [], ring, gain };
-  let worker = null, unlock = () => {}, written = Promise.resolve(), finished = null;
+  let worker = null, keeper = null, unlock = () => {};        // the game's thread; a promise of the one that keeps the saves
+  let finished = null, late = null, over = false;             // the end, once it has begun; when it can't wait any longer; nothing is stored any more
   gain.gain.value = volume;
 
   const notes = { line: '', saves: '', sound: '' };           // what the player has to know as long as it is so; the first of them is shown
@@ -156,8 +133,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
   const note = (what, text) => {
     notes[what] = text;
     const first = notes.line || notes.saves || notes.sound;
-    if (first !== shown) report('message', { text: first, keep: true });
-    shown = first;
+    if (first !== shown) report('message', { text: shown = first, keep: true });
   };
 
   /** The one way out: no more input, the last saves are stored, then the page is told. */
@@ -165,37 +141,67 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     closed.abort();
     if (worker) worker.terminate();
     gain.context.close();
-    await storeWaiting();
+    await Promise.race([storeAll(), late = late || wait(LAST)]);
+    over = true;                                              // another tab may have the saves now
+    if (keeper) keeper.then(w => w.terminate(), () => { });
     unlock();
     notes.line = notes.sound = '';                            // that is over
-    note('saves', notes.saves);
+    note('saves', stored === changed ? notes.saves : FULL);
     if (type === 'error' && notes.saves) fields.text = `${fields.text.replace(' Your saves are kept.', '')} ${notes.saves}`;
     report(type, fields);
   });
   const fail = (code, detail, text) => finish('error', { code, text: text || TEXTS[code], detail: [detail, ...trace.log.slice(-30)].join('\n') });
 
-  const sizes = new Map(), size = (name, bytes) => 2 * name.length + bytes.length + 1000;
-  /** Whether there is room for a save. A module that somebody else has built must not fill the space that all accounts and games share. */
-  const fits = (name, bytes) => {
-    const others = [...sizes].reduce((sum, [n, s]) => n === name ? sum : sum + s, 0);
-    if (others + size(name, bytes) > MOST) return false;
-    sizes.set(name, size(name, bytes));
-    return true;
+  /** Asks web/files.js for the saves, or has it store these. */
+  const ask = async write => {
+    const mine = keeper = keeper || twice(thread, address('files'));
+    let timer = 0, answer;
+    try {
+      const w = await mine;
+      answer = await new Promise((ok, no) => {
+        timer = setTimeout(no, SILENT, 'files.js says nothing about the saves');
+        w.onmessage = ({ data }) => ok(data);
+        w.onerror = e => no('files.js: ' + e.message);
+        w.postMessage({ saves: ['save', `${account}`, 'cm'], write });
+      });
+    } catch (e) {                                             // the next question goes to another one
+      keeper = null;
+      mine.then(w => w.terminate(), () => { });
+      throw e;
+    } finally { clearTimeout(timer); }
+    if (answer.refused) throw answer.refused;
+    return answer;
   };
-  const tell = text => { if (!notes.saves) note('saves', "Your game can't save. " + text); };
-  const waiting = new Map();                                  // name -> bytes: saves that aren't stored yet
-  /** Stores them, one after the other. What the browser refuses gets another try with the next save and at the end: the player may have made room. */
-  const storeWaiting = () => written = written.then(async () => {
-    for (const [name, bytes] of waiting) try {
-      await write(place + name, bytes);
-      if (waiting.get(name) === bytes) waiting.delete(name);
-    } catch (e) { tell(e && e.name === 'QuotaExceededError' ? 'Free some space on this PC.' : 'Leave it and start it again.'); }
+
+  const all = new Map();                                      // name -> { timestamp, contents }: this account's saves
+  const size = (name, bytes) => 2 * name.length + bytes.length + 1000, lost = new Set();          // lost: the names of those that there is no room for
+  let changed = 0, stored = 0, writing = Promise.resolve(), again = 0;         // how often one of them has changed; how many of these changes are stored
+  /** Stores them all, if one has changed, and says what keeps it from that. What is refused gets another try 5 s later, with the next save and at the end: the player
+      may have made room. */
+  const storeAll = () => writing = writing.then(async () => {
+    if (over) return;
+    clearTimeout(again);
+    const now = changed;
+    let text = lost.size ? MANY : '';
+    if (now !== stored) try {
+      await ask({ entries: [...all].map(([name, e]) => [place + name, e]) });
+      stored = now;
+    } catch (e) {                                             // a full disk isn't always named: the browser may only say that it gave up
+      trace.log.push('saves: ' + e);
+      text = FULL;
+      if (!finished) again = setTimeout(storeAll, REFUSED);
+    }
+    if (!over) note('saves', text);
   });
-  const store = (name, bytes) => {
+  const store = (name, contents) => {
     if (name === INSTALL_KEY) return;                         // only this script writes it: the next module that plays here copies it into its memory
-    if (!fits(name, bytes)) return tell('Remove your saves from this browser to make room.');
-    waiting.set(name, bytes);
-    storeWaiting();
+    // a module that somebody else has built must not fill the space that all accounts and games share
+    if ([...all].reduce((sum, [n, e]) => n === name ? sum : sum + size(n, e.contents), size(name, contents)) > MOST) lost.add(name); else {
+      lost.delete(name);
+      all.set(name, { timestamp: Date.now(), contents });
+      changed++;
+    }
+    storeAll();
   };
 
   let progress, since = 0, looks = 0, said = '';              // the last one, null when the game runs; since when the game waits for a file; what the bar says about that
@@ -204,9 +210,9 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     if (progress === undefined) return;
     const line = Atomics.load(ctl, STOP) ? 0 : Atomics.load(ctl, LINE);           // a player who leaves waits for nothing
     since = line ? since || performance.now() : 0;
-    const wait = line && performance.now() - since, text = line === 2 ? DOWN : wait > 15000 ? LONG : wait > 2000 ? SLOW : '';
+    const ms = line && performance.now() - since, text = line === 2 ? DOWN : ms > 15000 ? LONG : ms > 2000 ? SLOW : '';
     looks = line && !progress ? looks + 1 : 0;
-    if (looks && looks % 4 === 0) report('stats', { fps: 0, ms: wait });          // the worker can't, and the page would take it for dead
+    if (looks && looks % 4 === 0) report('stats', { fps: 0, ms });          // the worker can't, and the page would take it for dead
     if (looks % 28 === 27) shown = '';                        // once more: in full screen the page shows it for 8 s
     if (!progress) return note('line', text);
     if (text !== said) { said = text; loading(progress); }
@@ -222,20 +228,22 @@ async function start({ canvas, module, manifest, source, names, account, volume,
   if (/^(localhost|127\.0\.0\.1|.+\.localhost)$/.test(location.hostname)) for (const [k, v] of new URLSearchParams(top.location.search)) if (k.startsWith('CM_')) env[k] = v;
 
   (async () => {
-    let saves, key;
     try {
       unlock = await lock(`celllink-save-${account}-cm`);
-      saves = await readAll(place);
-    } catch (e) { fail('saves', String(e)); }
-    if (finished) return unlock();
-    for (const [name, bytes] of saves) sizes.set(name, size(name, bytes));
+      if (finished) return unlock();
+      const { entries, old } = await ask();
+      if (finished) return;
+      for (const [name, e] of entries) all.set(name.slice(place.length), e);
+      if (old) changed++;
+    } catch (e) { return fail('saves', String(e)); }
     navigator.storage.persist().catch(() => { });              // the saves are stored either way
-    key = (saves.find(([name]) => name === INSTALL_KEY) || [])[1];
+    let { contents: key } = all.get(INSTALL_KEY) || {};
     if (!key || key.length !== 32) {                          // tells the others in a game that this is the same copy after a restart
       key = crypto.getRandomValues(new Uint8Array(32));
-      await write(place + INSTALL_KEY, key).catch(() => { key = null; });
-      if (finished) return unlock();
+      all.set(INSTALL_KEY, { timestamp: Date.now(), contents: key });
+      changed++;
     }
+    storeAll();
 
     worker = await twice(thread, address('worker'));
     if (finished) return worker.terminate();
@@ -245,14 +253,14 @@ async function start({ canvas, module, manifest, source, names, account, volume,
       else if (type === 'stats') { trace.stats.push(d); if (trace.stats.length > 600) trace.stats.shift(); report('stats', { fps: d.fps, ms: d.ms }); }
       else if (type === 'save') store(d.name, d.bytes);
       else if (type === 'progress') loading(d);
-      else if (type === 'running') { progress = null; said = ''; report(type, d); }
+      else if (type === 'running') { progress = null; report(type, d); }
       else if (type === 'error') fail(d.code, d.detail, d.text);
       else if (type === 'ended') finish('ended');
       else report(type, d);
     };
     const screen = canvas.transferControlToOffscreen();
     worker.postMessage({ canvas: screen, module, files: { files: address('files'), loader: address('loader') }, source, list: manifest.files,
-      saves: saves.filter(([name]) => name !== INSTALL_KEY), key, env, ctl, pad, ring, box }, [screen]);
+      saves: [...all].filter(([name]) => name !== INSTALL_KEY).map(([name, e]) => [name, e.contents]), key, env, ctl, pad, ring, box }, [screen]);
 
     if (source.http) { const timer = setInterval(look, 250); closed.signal.addEventListener('abort', () => clearInterval(timer)); }
     const hidden = () => { Atomics.store(ctl, HIDDEN, document.hidden ? 1 : 0); if (document.hidden) worker.postMessage({ hidden: true }); };
@@ -269,6 +277,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     trace,
     volume(v) { gain.gain.value = v; },
     stop() {
+      late = late || wait(LAST);
       Atomics.store(ctl, STOP, 1);
       Atomics.notify(ctl, STOP);                              // it may be waiting for a server
       look();

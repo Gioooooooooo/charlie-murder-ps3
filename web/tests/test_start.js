@@ -1,69 +1,75 @@
-// test_start.js: web/start.js with a made-up browser around it and a made-up thread in the place of the game's, so it needs no game files. It has what
-// the website relies on: one last report, after the last save; the name, the saves and the shared memory of a player who is signed in; and what is pressed.
-// And web/files.js's way into the player's folder.
+// test_start.js: web/start.js with a made-up browser around it and made-up threads in the place of the game's and of the one that keeps the saves, so it needs no
+// game files. It has what the website relies on: one last report, after the last save; the name, the saves and the shared memory of a player who is signed in; and
+// what is pressed. And web/files.js's way into the player's folder; test_saves.js has the saves in it.
 'use strict';
 const test = require('node:test'), assert = require('node:assert'), fs = require('fs'), path = require('path');
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'start.js'), 'utf8'), KEY = '/save/7/cm/net_install.bin', GAME = '/save/7/cm/Game_Data/game.sav';
 const sleep = ms => new Promise(ok => setTimeout(ok, ms)), save = (n = 3, name = 'Game_Data/game.sav') => ({ type: 'save', name, bytes: new Uint8Array(n) });
 /** Waits until something is so; not for ever, which would keep the whole run open. */
 const until = async test => { for (const end = performance.now() + 20000; !test(); await sleep(1)) if (performance.now() > end) throw new Error('it never came to ' + test); };
+const FULL = "Your game can't save: this PC may have too little free disk space.", MANY = "Your game can't save. Remove your saves from this browser to make room.", STOPPED = 'The game stopped because of an error.';
 
-/** Account 7 starts the game, as far as `ready`. stored: { name: bytes } of everybody; taken: another tab has the saves; unreadable: the browser can't
-    read them; full: there is no room for a save; late: another tab gives the saves back when this promise says so; refused: { worker, worklet }, how
-    often the website turns that script away; broken: an error in place of the canvas's picture. */
-async function start({ ready = 'given', source = {}, stored = {}, names = null, taken = false, unreadable = false, full = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
-  const files = new Map(Object.entries(stored)), events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, worklet: 0 };
+/** Account 7 starts the game, as far as `ready`. stored: { path: bytes }, its saves; old: they are in no copy yet; taken: another tab has them; unreadable, full: they
+    can't be read or written; dumb: web/files.js says nothing about them; late: another tab gives them back when this promise says so; refused: { worker, files,
+    worklet }, how often the website turns that script away; broken: an error in place of the canvas's picture. */
+async function start({ ready = 'given', source = {}, stored = {}, old = false, names = null, taken = false, unreadable = false, full = false, dumb = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
+  const events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, files: 0, worklet: 0 }, entries = Object.entries(stored).map(([n, contents]) => [n, { timestamp: 1, contents }]);
   let clock = 0, look = () => { };
-  const g = { files, events, reports, limits, asked, full, failures: 0, waits: false, lock: null, look() { clock += 250; look(); }, get open() { return connections.size; }, worker: null, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
+  // stored: what the last write left, with the number of writes; keeper: the thread that keeps the saves, busy while it answers
+  const g = { events, reports, limits, asked, full, dumb, stored: new Map(entries), writes: 0, failures: 0, waits: false, lock: null, look() { clock += 250; look(); }, worker: null, keeper: null, busy: false, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
   const here = script => ++asked[script] > (refused[script] || 0), failed = new Set();        // failed: sound scripts that a browser doesn't ask for again
-  const inside = range => [...files].filter(([n]) => range(n)), connections = new Set();
-  const connect = () => ({
-    close() { connections.delete(this); },
-    transaction() {
-      if (!connections.has(this)) throw Object.assign(new Error('closing'), { name: 'InvalidStateError' });
-      const puts = [], t = { objectStore: () => ({
-        put: (bytes, name) => puts.push([name, bytes]), getAllKeys: range => ({ result: inside(range).map(([n]) => n) }), getAll: range => ({ result: inside(range).map(([, b]) => b) }),
-      }) };
-      setTimeout(() => {
-        if (puts.length ? g.full : unreadable) { g.failures++; connections.clear(); t.error = Object.assign(new Error('full'), { name: 'QuotaExceededError' }); return t.onabort(); }
-        for (const [name, bytes] of puts) files.set(name, bytes);
-        t.oncomplete();
-      }, 5);
-      return t;
-    },
-  });
+  const answer = ({ saves, write }) => {
+    assert.deepEqual(saves, ['save', '7', 'cm']);
+    if (write ? g.full : unreadable) { g.failures++; return { refused: 'QuotaExceededError' }; }
+    if (!write) return { entries: [...g.stored], old };
+    g.stored = new Map(write.entries); g.writes++;
+    return {};
+  };
   const browser = {
     location: { hostname: 'example.org' }, top: { document: { hasFocus: () => focus }, location: { search: '?CM_PLAYER_NAME=Eve&CM_INPUT=1-2:A' } },
     document: Object.assign(new EventTarget(), { hidden: false }), addEventListener: events.addEventListener.bind(events),
     navigator: { getGamepads: () => pads, storage: { persist: async () => { throw new TypeError('no lasting storage here'); } },          // the game does without
       locks: { async request(name, options, held) { if (taken) throw new Error('TimeoutError'); g.waits = true; await late; g.lock = name; await held(); g.lock = null; } } },
-    IDBKeyRange: { bound: (from, to, after, before) => n => (after ? n > from : n >= from) && (before ? n < to : n <= to) }, indexedDB: { open() { const r = { result: connect() }; connections.add(r.result); setTimeout(() => r.onsuccess(), 5); return r; } },
     AudioContext: class { audioWorklet = { addModule: async a => { if (failed.has(a) || !here('worklet')) { failed.add(a); throw new Error('AbortError'); } } }; createGain() { return { gain: {}, context: this, connect: x => x }; } close() { } },
     AudioWorkletNode: class { constructor() { g.sound = true; } connect(x) { return x; } },
     Worker: class {
-      constructor() { g.worker = this; setTimeout(() => here('worker') ? this.onmessage({ data: { type: 'here' } }) : this.onerror(new Event('error'))); }
-      postMessage(m) { g.given = g.given || m; }
-      terminate() { g.worker = null; }
+      constructor(address) {
+        const [name] = address.split('#');
+        this.is = name === 'files' ? 'keeper' : 'worker'; g[this.is] = this;
+        setTimeout(() => { if (here(name)) return this.onmessage({ data: { tick: 0 } }); this.terminate(); this.onerror(new Event('error')); });
+      }
+      postMessage(m) {
+        if (this.is === 'worker') { g.given = g.given || m; return; }
+        assert.equal(g.busy, false);                                                // one question at a time
+        g.busy = true;
+        m = structuredClone(m);
+        setTimeout(() => { if (g.keeper === this && !g.dumb) { const data = answer(m); g.busy = false; this.onmessage({ data }); } }, 5);
+      }
+      terminate() { if (g[this.is] === this) g[this.is] = null; if (this.is === 'keeper') g.busy = false; }
     },
     performance: source.http ? { now: () => clock } : performance, clearInterval: id => id === 'look' ? look = () => { } : clearInterval(id),
-    setInterval: (f, ms) => { if (ms !== 250) return setInterval(f, ms).unref(); look = f; return 'look'; }, setTimeout: (f, ms) => { if (ms === 2000) setTimeout(f); else limits.push({ f, ms }); },      // the end of a longer wait is the test's to choose
+    setInterval: (f, ms) => { if (ms !== 250) return setInterval(f, ms).unref(); look = f; return 'look'; },
+    setTimeout: (f, ms, ...a) => { if (ms === 2000) setTimeout(f); else limits.push({ ms, end: () => f(...a) }); },      // the end of a longer wait is the test's to choose
   };
   new Function(...Object.keys(browser), SOURCE)(...Object.values(browser));
-  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen() { if (broken) throw broken; return {}; } }, module: {}, manifest: { files: [['a.bin', 3, 'c0de']] }, source, names, account: 7, volume: 1, files: {},
-    report: (type, fields) => reports.push({ type, ...fields, stored: files.size }) });
+  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen() { if (broken) throw broken; return {}; } }, module: {}, manifest: { files: [['a.bin', 3, 'c0de']] }, source, names, account: 7, volume: 1,
+    files: { 'charlie-1/worker': 'worker', 'charlie-1/files': 'files', 'charlie-1/worklet': 'worklet' }, report: (type, fields) => reports.push({ type, ...fields, writes: g.writes }) });
   await until(() => g[ready] || reports.some(r => r.type === 'error'));
   return g;
 }
 
+/** The end of the wait that is this long. */
+const end = (g, ms) => g.limits.findLast(l => l.ms === ms).end();
+
 test('a player who is signed in', async () => {
-  const bytes = new Uint8Array([1, 2, 3]), stored = Object.fromEntries([GAME, '/save/70/cm/Game_Data/game.sav', '/save/7/other/game.sav', '/save/guest/cm/Game_Data/game.sav'].map(n => [n, bytes]));
-  const g = await start({ names: { handle: 'Ada.Byron_of_London' }, stored }), { saves, key, env, box } = g.given, [{ type, buffer, base }] = g.reports;
+  const bytes = new Uint8Array([1, 2, 3]), g = await start({ names: { handle: 'Ada.Byron_of_London' }, stored: { [GAME]: bytes } }), { saves, key, env, box } = g.given, [{ type, buffer, base }] = g.reports;
   assert.deepEqual([type, base, buffer.byteLength, new Int32Array(buffer)[0]], ['box', 0, 0x8A100, 0x314E4C43]);           // as web/net_web.c has it
   assert.equal(box, buffer);
-  assert.deepEqual(saves, [['Game_Data/game.sav', bytes]]);                         // nobody else's
+  assert.deepEqual(saves, [['Game_Data/game.sav', bytes]]);
   assert.equal(g.lock, 'celllink-save-7-cm');
   assert.deepEqual(env, { CM_PLAYER_NAME: 'AdaByron_of_Lond' });                    // and nothing from the address
-  assert.deepEqual([key.length, g.files.get(KEY)], [32, key]);
+  await until(() => g.writes);
+  assert.deepEqual([key.length, g.stored.get(KEY).contents, g.stored.get(GAME)], [32, key, { timestamp: 1, contents: bytes }]);
   const words = new Int32Array(buffer), bell = words[1], woken = [Atomics.waitAsync(g.given.ctl, 0, 0).value, Atomics.waitAsync(words, 1, bell).value], stopped = g.game.stop();
   assert.deepEqual([g.given.ctl[0], words[1]], [1, bell + 1]);
   assert.deepEqual(await Promise.race([Promise.all(woken), sleep(1000)]), ['ok', 'ok']);       // it may be waiting for a file, or for the others
@@ -77,23 +83,28 @@ test('the key that tells the others which copy this is', async () => {
   g.say({ type: 'save', name: 'net_install.bin', bytes: new Uint8Array(1000) });    // a module can't choose what the next one gets
   g.say({ type: 'ended' });
   await g.game.stop();
-  assert.equal(g.files.get(KEY), key);
-  const next = await start({ stored: Object.fromEntries(g.files) });
-  assert.equal(next.given.key, key);
-  assert.deepEqual(next.given.saves, []);
-  next.say({ type: 'ended' });
+  assert.deepEqual([...g.stored.keys(), g.stored.get(KEY).contents], [KEY, key]);
+  for (const old of [false, true]) {
+    const next = await start({ stored: { [KEY]: key }, old });
+    assert.deepEqual([next.given.key, next.given.saves], [key, []]);
+    next.say({ type: 'ended' });
+    await next.game.stop();
+    assert.equal(next.writes, +old);                                                // nothing is new, but what is in no copy yet gets one
+  }
 });
 
 test('one last report, after the last save', async () => {
-  const g = await start();
+  const g = await start(), t = Date.now();
+  await until(() => g.writes);
   g.say({ type: 'running' });
   g.say(save());
-  await until(() => g.open);                                                        // it is being stored when the next one comes
-  for (const m of [save(4), { type: 'ended' }, { type: 'error', code: 'game' }]) g.say(m);
+  await until(() => g.busy);                                                        // it is being stored when the next one comes
+  for (const m of [save(4), save(5, 'b'), { type: 'ended' }, { type: 'error', code: 'game' }]) g.say(m);
   await g.game.stop();
-  assert.deepEqual(g.reports.map(r => [r.type, r.stored]), [['running', 1], ['ended', 2]]);
-  assert.equal(g.files.get(GAME).length, 4);
-  assert.deepEqual([g.lock, g.open, g.worker], [null, 0, null]);
+  assert.deepEqual(g.reports.map(r => [r.type, r.writes]), [['running', 1], ['ended', 3]]);
+  assert.deepEqual([...g.stored].map(([n, e]) => [n, e.contents.length]), [[KEY, 32], [GAME, 4], ['/save/7/cm/b', 5]]);             // all of them each time
+  assert.ok(g.stored.get(GAME).timestamp >= t);                                     // the website tells the player from when a save is
+  assert.deepEqual([g.lock, g.keeper, g.worker], [null, null, null]);
 });
 
 test('a save that finds no room', async () => {
@@ -101,8 +112,7 @@ test('a save that finds no room', async () => {
   for (let i = 0; i < 3; i++) g.say(save());
   g.say({ type: 'error', code: 'game', detail: 'x' });
   await g.game.stop();
-  const FULL = "Your game can't save. Free some space on this PC.";
-  assert.deepEqual(g.reports.map(r => r.text), [FULL, 'The game stopped because of an error. ' + FULL]);        // and not that they are kept
+  assert.deepEqual(g.reports.map(r => r.text), [FULL, `${STOPPED} ${FULL}`]);       // and not that they are kept
   for (const [full, end] of [[true, FULL], [false, 'Your saves are kept.']]) {
     const g = await start({ full });
     g.say(save());
@@ -113,47 +123,88 @@ test('a save that finds no room', async () => {
 });
 
 test('a save that found no room is stored later, when the player has made some', async () => {
-  const g = await start(), B = '/save/7/cm/b';
-  const refused = async m => { const before = g.failures; g.full = true; g.say(m); await until(() => g.failures > before); g.full = false; };
+  const g = await start(), B = '/save/7/cm/b', heard = [];
+  await until(() => g.writes);
+  const refused = async m => { const before = g.failures; g.full = true; g.say(m); await until(() => g.failures > before && !g.busy); await until(() => g.reports.at(-1).text === FULL); };
+  const stored = async (name, n) => { await until(() => g.stored.has(name) && g.stored.get(name).contents.length === n); await until(() => g.reports.at(-1).text === ''); heard.push(...g.reports.splice(0).map(r => r.text)); };
   await refused(save(1));
-  g.say(save(2, 'b'));
-  await until(() => g.files.has(B));
-  assert.equal(g.files.get(GAME).length, 1);                                        // with the next one
+  end(g, 5000);                                                                     // the next try finds it as full as before, and says nothing new
+  await until(() => g.failures === 2);
+  g.full = false;
+  end(g, 5000);
+  await stored(GAME, 1);
+  await refused(save(2));
+  g.full = false;
+  g.say(save(2, 'b'));                                                              // with the next one
+  await stored(GAME, 2);
   await refused(save(3, 'b'));
-  g.say({ type: 'ended' });
+  g.full = false;
+  g.say({ type: 'ended' });                                                         // or at the end
   await g.game.stop();
-  assert.equal(g.files.get(B).length, 3);                                           // or at the end
-  assert.deepEqual(g.reports.map(r => r.type), ['message', 'ended']);
+  assert.equal(g.stored.get(B).contents.length, 3);
+  assert.deepEqual([heard, g.reports.map(r => r.text ?? r.type)], [[FULL, '', FULL, ''], [FULL, '', 'ended']]);
+});
+
+test('web/files.js says nothing about the saves', async () => {
+  const none = await start({ ready: 'busy', dumb: true });
+  end(none, 20000);
+  await until(() => none.reports.length);
+  assert.deepEqual([none.given, none.keeper, none.lock, none.reports.map(r => [r.code, r.detail])], [null, null, null, [['saves', 'files.js says nothing about the saves']]]);
+  const g = await start(), first = g.keeper;
+  await until(() => g.writes);
+  g.dumb = true;
+  g.say(save());
+  await until(() => g.busy);
+  end(g, 20000);
+  await until(() => g.reports.length);
+  assert.deepEqual([g.keeper, g.reports.map(r => r.text)], [null, [FULL]]);
+  g.dumb = false;
+  end(g, 5000);                                                                     // another one is asked
+  await until(() => g.reports.length === 2);
+  assert.ok(g.keeper && g.keeper !== first);
+  assert.deepEqual([g.stored.has(GAME), g.reports[1].text], [true, '']);
+  g.dumb = true;                                                                    // and while the game ends there is no time to wait for that
+  g.say(save(9));
+  const stopped = g.game.stop();
+  g.say({ type: 'ended' });
+  await until(() => g.busy && !g.worker);
+  end(g, 9000);
+  await stopped;
+  assert.deepEqual([g.keeper, g.lock, g.reports.slice(2).map(r => r.text ?? r.type)], [null, null, [FULL, 'ended']]);
 });
 
 test('a module that somebody else has built stores no more than 16 MB', async () => {
   const MB = 1 << 20, g = await start({ stored: { [GAME]: new Uint8Array(6 * MB) } });
-  for (const m of [save(6 * MB, '\uffffa'), save(6 * MB, 'b'), save(0, 'c'.repeat(5 * MB)), save(5 * MB), save(4 * MB, 'd'), save(MB - 4100, 'e'), { type: 'ended' }]) g.say(m);
+  for (const m of [save(6 * MB, '\uffffa'), save(6 * MB, 'b'), save(0, 'c'.repeat(5 * MB)), save(5 * MB), save(4 * MB, 'd'), save(MB - 5200, 'e'), { type: 'ended' }]) g.say(m);
   await g.game.stop();
-  assert.deepEqual([...g.files].map(([n, b]) => [n, Math.ceil(b.length / MB)]).filter(([n]) => n !== KEY), [[GAME, 5], ['/save/7/cm/\uffffa', 6], ['/save/7/cm/d', 4], ['/save/7/cm/e', 1]]);
-  assert.deepEqual(g.reports.map(r => r.text || r.type), ["Your game can't save. Remove your saves from this browser to make room.", 'ended']);
-  const next = await start({ stored: Object.fromEntries(g.files) });                // with the install key they are over the limit now, and all of them count
-  next.say(save(MB - 6000, 'f'));
+  assert.deepEqual([...g.stored].map(([n, e]) => [n, Math.ceil(e.contents.length / MB)]).filter(([n]) => n !== KEY), [[GAME, 5], ['/save/7/cm/\uffffa', 6], ['/save/7/cm/d', 4], ['/save/7/cm/e', 1]]);
+  assert.deepEqual(g.reports.map(r => r.text || r.type), [MANY, 'ended']);
+  const next = await start({ stored: Object.fromEntries([...g.stored].map(([n, e]) => [n, e.contents])) });                    // they count from the start
+  next.say(save(1, 'f'));
+  await until(() => next.reports.length);
+  next.say(save(0, 'e'));                                                           // smaller than the one that is there: so there is room now
+  next.say(save(1, 'f'));
+  await until(() => next.reports.length === 2);
   next.say({ type: 'ended' });
   await next.game.stop();
-  assert.deepEqual([next.given.saves.length, next.files.has('/save/7/cm/f')], [4, false]);
+  assert.deepEqual([next.given.saves.length, next.stored.has('/save/7/cm/f'), next.reports.map(r => r.text ?? r.type)], [4, true, [MANY, '', 'ended']]);
 });
 
 test('leaving while the game still starts', async () => {
-  for (const ready of ['waits', 'lock', 'open', 'worker']) for (const stored of [{}, { [KEY]: new Uint8Array(32) }]) {
+  for (const ready of ['waits', 'lock', 'keeper', 'busy', 'worker']) for (const stored of [{}, { [KEY]: new Uint8Array(32) }]) {
     let give;
     const g = await start({ ready, stored, late: ready === 'waits' && new Promise(ok => { give = ok; }) });
     await g.game.stop();
     if (give) give();
     await sleep(100);
-    assert.deepEqual([g.given, g.worker, g.lock, g.open, g.reports.map(r => r.type)], [null, null, null, 0, ['ended']], `${ready} ${Object.keys(stored)}`);
+    assert.deepEqual([g.given, g.worker, g.keeper, g.lock, g.reports.map(r => r.type)], [null, null, null, null, ['ended']], `${ready} ${Object.keys(stored)}`);
   }
 });
 
 test('a game that does not answer', async () => {
-  const g = await start(), stopped = g.game.stop(), [{ f, ms }] = g.limits;
-  assert.ok(ms < 10000);                                                            // then the website takes the frame away
-  f();
+  const g = await start(), stopped = g.game.stop();
+  assert.ok(g.limits.every(l => l.ms < 10000 || l.ms === 20000));                   // after 10 s the website takes the frame away
+  end(g, 8000);
   await stopped;
   assert.deepEqual(g.reports.map(r => r.type), ['ended']);
 });
@@ -161,7 +212,7 @@ test('a game that does not answer', async () => {
 test('files that come from a server', async () => {
   const g = await start({ source: { http: '/x/', root: 'title' } }), { ctl, list } = g.given;
   const DOWN = "The connection to your game's files is down. Trying again…", SLOW = 'The game loads its files from the server. It goes on in a moment.', LONG = 'The game still waits for its files. Your connection is slow or down.';
-  const LOADING = 'Loading: 5 of 9 MB', FULL = "Your game can't save. Free some space on this PC.", progress = () => g.say({ type: 'progress', step: 'read', done: 5, total: 9, text: LOADING });
+  const LOADING = 'Loading: 5 of 9 MB', progress = () => g.say({ type: 'progress', step: 'read', done: 5, total: 9, text: LOADING });
   const said = () => g.reports.splice(0).map(r => r.type === 'stats' ? [r.fps, r.ms] : [r.type, r.text]);
   /** What the player reads when the word LINE has been this for so many looks, four a second. */
   const look = (line, n = 1) => { ctl[2] = line; for (; n; n--) g.look(); return said(); };
@@ -204,16 +255,19 @@ test('what the player reads about the files does not stand at the end', async ()
 });
 
 test('a script that the website turns away is asked for once more', async () => {
-  const g = await start({ refused: { worker: 1, worklet: 1 } });
+  const g = await start({ refused: { worker: 1, files: 1, worklet: 1 } });
   await until(() => g.sound || g.reports.length);
-  assert.deepEqual([g.asked, g.reports], [{ worker: 2, worklet: 2 }, []]);
+  assert.deepEqual([g.asked, g.reports], [{ worker: 2, files: 2, worklet: 2 }, []]);
   g.say({ type: 'ended' });
   const quiet = await start({ refused: { worklet: 2 } });
   await until(() => quiet.reports.length);
-  assert.deepEqual([quiet.asked.worklet, quiet.reports.map(r => r.text)], [2, ['The game has no sound. Leave it and start it again.']]);
   quiet.say({ type: 'ended' });
-  const none = await start({ refused: { worker: 2 } });
-  assert.deepEqual([none.asked.worker, none.given, none.reports.map(r => [r.type, r.code, r.detail])], [2, null, [['error', 'game', "undefined#2 can't be loaded"]]]);
+  await quiet.game.stop();
+  assert.deepEqual([quiet.asked.worklet, quiet.reports.map(r => r.text ?? r.type)], [2, ['The game has no sound. Leave it and start it again.', '', 'ended']]);
+  for (const [name, code] of [['worker', 'game'], ['files', 'saves']]) {
+    const none = await start({ refused: { [name]: 2 } });
+    assert.deepEqual([none.asked[name], none.given, none.keeper, none.reports.map(r => [r.type, r.code, r.detail])], [2, null, null, [['error', code, `${name}#2 can't be loaded`]]]);
+  }
 });
 
 test('the details of an error say what it was, once', async () => {
@@ -266,7 +320,7 @@ test('keys, and what is not for the game', async () => {
 });
 
 test('the folder: its handle, or in Firefox the list of its files', async () => {
-  const { openFiles } = new Function(fs.readFileSync(path.join(__dirname, '..', 'files.js'), 'utf8') + '\nreturn { openFiles };')();
+  const { openFiles } = new Function('self', fs.readFileSync(path.join(__dirname, '..', 'files.js'), 'utf8') + '\nreturn { openFiles };')({ onmessage() { } });
   const a = new Blob(['abc']), b = new Blob(['12345']), list = [['a.bin', 3], ['Content/B.xnb', 5]], open = (source, list) => openFiles({ ...source, root: 'title' }, list, () => { });
   const get = (at, n) => { if (!at[n]) throw Object.assign(new Error(n), { name: at.error || 'NotFoundError' }); return at[n]; };
   const handle = at => ({ async *keys() { if (at.away) throw new DOMException('', 'NotFoundError'); }, getDirectoryHandle: async n => handle(get(at, n)), getFileHandle: async n => ({ getFile: async () => get(at, n) }) });

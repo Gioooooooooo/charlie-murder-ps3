@@ -11,6 +11,8 @@
 // next visit. What the game reads before its logos is loaded before it starts, behind the page's progress bar, and in play only what the next area needs. What
 // isn't here when the game wants it is asked for on the spot, for half a minute if the line is down, and for some minutes if it only says nothing; the picture
 // stands so long. Music that isn't here in time is silent instead.
+//
+// web/start.js also runs this script as a worker of its own, which keeps the saves (keepSaves).
 'use strict';
 const KEPT = 3200 << 10, WHOLE = 32 << 20, BLOCK = 1 << 16, BLOCKS = 64, AHEAD = 3;
 const fileStats = { reads: 0, bytes: 0, ms: 0 };
@@ -333,3 +335,123 @@ function mountSaves(FS, saves, save) {
     if (stream.flags & 3 && stream.path.startsWith(root + '/')) save(stream.path.slice(root.length + 1), FS.readFile(stream.path));
   };
 }
+
+// ---- the saves
+
+/** What this script does as a worker of its own. All of an account's saves are in one file, in the browser's private file system: /save/<account>/cm/a and b,
+    written in turn. So the last good copy stays until the new one has been read back, a write that a full disk refuses hurts nothing, and a copy that is no
+    longer than an older one needs no room. In the browser's database such a write does harm: Chromium leaves half a record at the end of the log that all
+    databases of a website share, writes on behind it, takes it for damage at the next opening and deletes them all. So the database, where the saves were
+    before, is only read. It still counts when there is no copy, and when it has changed since: the website was back at the scripts from before for a while, and the
+    player went on with those. A browser without files of its own, as Firefox in a private window, keeps the saves there as before.
+      { saves: ['save', account, 'cm'] }                  -> { entries: [[path, { timestamp, contents }], ...], old: they are in the database, and in no copy yet }
+      { saves, write: { entries } }, in the place of all  -> { }                                                    to both, if it fails: { refused: why }
+    A file: MARK, the sum of all that follows, the copy's number, where it ends, where its list ends, as u32; the list as JSON, { seen, entries }, with lengths for the
+    contents; the contents. Behind that may stand the rest of a longer copy. seen: what the database had when its saves were taken from there, stateOf() of it. The website's
+    saves.js reads these files too, and writes them through this worker, then with a `seen` of its own. */
+function keepSaves() {
+  const MARK = 0x56534c43, HEAD = 20, DATABASE = 'celllink-saves', INSTALL_KEY = 'net_install.bin';
+  let place, copies, last, seen, key;                          // copies: the two files; last: the good one of them that was written last, { file, number, seen, entries }; key: the install key's entry
+
+  const sum = (b, h = 0x811c9dc5) => { for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i], 0x01000193); return h >>> 0; };          // FNV-1a
+  /** All that the database has, as one number: the sum of each path and its contents, one after the other. 0: nothing. */
+  const stateOf = entries => entries.reduce((h, [name, e]) => sum(e.contents, sum(new TextEncoder().encode(name), h || undefined)), 0);
+  /** What is in this file, or null if it is nothing or damaged. */
+  async function read(file) {
+    const b = new Uint8Array(await file.getSize()), v = new DataView(b.buffer), word = at => v.getUint32(at, true);          // before Chromium 108 a promise, as from flush()
+    if (file.read(b, { at: 0 }) !== b.length) throw new Error('not all of it could be read');
+    if (b.length < HEAD || word(0) !== MARK || word(12) > b.length || sum(b.subarray(8, word(12))) !== word(4)) return null;
+    const copy = JSON.parse(new TextDecoder().decode(b.subarray(HEAD, word(16))));
+    let at = word(16);
+    for (const [, e] of copy.entries) e.contents = b.slice(at, at += e.contents);
+    return { file, number: word(8), ...copy };
+  }
+  async function write(file, number, entries) {
+    const list = new TextEncoder().encode(JSON.stringify({ seen, entries }, (k, x) => k === 'contents' ? x.length : x));
+    const b = new Uint8Array(entries.reduce((n, [, e]) => n + e.contents.length, HEAD + list.length)), v = new DataView(b.buffer);
+    b.set(list, HEAD);
+    entries.reduce((at, [, e]) => { b.set(e.contents, at); return at + e.contents.length; }, HEAD + list.length);
+    [MARK, 0, number, b.length, HEAD + list.length].forEach((x, i) => v.setUint32(4 * i, x, true));
+    v.setUint32(4, sum(b.subarray(8)), true);
+    if (file.write(b, { at: 0 }) !== b.length) throw new Error('not all of it was written');
+    await file.flush();
+    const now = await read(file);
+    if (!now || now.number !== number) throw new Error('it reads back as something else');
+    return now;
+  }
+
+  /** Opens the two files and puts them into `files`; none in a browser that has no such files. */
+  async function open(path, files) {
+    if (!self.FileSystemFileHandle || !FileSystemFileHandle.prototype.createSyncAccessHandle) return;
+    let folder;
+    try { folder = await navigator.storage.getDirectory(); } catch (e) { if (e.name === 'SecurityError') return; throw e; }
+    // "Not there" alone is no proof: with almost no room on the disk Chromium says it of files that are there, when it can't open its list of them. So what isn't there is
+    // made, for which it needs that list: it was there after all, or it is new now, or the error is another one, and nobody takes these saves for none
+    const sure = (get, name) => folder[get](name).catch(e => { if (e.name !== 'NotFoundError') throw e; return folder[get](name, { create: true }); });
+    for (const name of path) folder = await sure('getDirectoryHandle', name);
+    for (const name of ['a', 'b']) {
+      const file = await sure('getFileHandle', name);
+      for (let n = 0; ; n++) try { files.push(await file.createSyncAccessHandle()); break; } catch (e) {
+        if (e.name !== 'NoModificationAllowedError' || n === 50) throw e;              // while the tab before this one closes, the browser still holds them for it
+        await new Promise(ok => setTimeout(ok, 100));
+      }
+    }
+  }
+
+  /** The results of one transaction in the database, '/save/<account>/cm/<name>' -> the bytes, over a connection of its own: the browser may close one at any time. */
+  async function transact(mode, work) {
+    const db = await new Promise((ok, no) => {
+      const r = indexedDB.open(DATABASE, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files');
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => no(r.error);
+    });
+    try {
+      return await new Promise((ok, no) => {
+        const t = db.transaction('files', mode, { durability: 'strict' });
+        const requests = work(t.objectStore('files'), IDBKeyRange.bound(place, place.slice(0, -1) + '0', false, true));          // '0' follows '/'
+        t.oncomplete = () => ok(requests.map(r => r.result));
+        t.onabort = () => no(t.error);
+      });
+    } finally { db.close(); }
+  }
+
+  async function fromDatabase() {
+    if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === DATABASE)) return [];          // to open it would make it, and that is a write
+    const [names, bytes] = await transact('readonly', (files, all) => [files.getAllKeys(all), files.getAll(all)]);
+    return names.map((name, i) => [name, { timestamp: 0, contents: bytes[i] }]);                 // nobody knows when
+  }
+  async function first(path) {
+    const files = [];
+    let good = null;
+    place = `/${path.join('/')}/`;
+    try {
+      await open(path, files);
+      for (const file of files) { const c = await read(file); if (c && !(good && good.number > c.number)) good = c; }
+      const before = await fromDatabase().catch(e => { if (good) return []; throw e; }), now = stateOf(before);
+      // seen 0: a player who had nothing there. Then the scripts from before had nothing to go on from either, and what they wrote is a new beginning
+      const old = !good || !!now && !!good.seen && now !== good.seen, entries = old ? before : good.entries;
+      key = entries.find(([name]) => name === place + INSTALL_KEY);
+      [copies, last, seen] = [files, good, old ? now : good.seen];
+      return { entries, old: files.length > 0 && old && entries.length > 0 };
+    } catch (e) { for (const f of files) f.close(); throw e; }                                 // the next question begins anew
+  }
+  async function store(copy) {
+    const entries = copy.entries.filter(([, e]) => e.contents);           // saves.js has folders too
+    seen = copy.seen ?? seen;
+    if (key && !entries.some(([name]) => name === key[0])) entries.push(key);                  // and never this browser's own key
+    if (!copies.length) return transact('readwrite', (files, all) => [files.delete(all), ...entries.map(([name, e]) => files.put(e.contents, name))]);
+    last = await write(copies.find(f => !last || f !== last.file), last ? last.number + 1 : 1, entries);
+  }
+
+  let found = null, turn = Promise.resolve();
+  const answer = async ({ saves, write }) => {
+    found = found || await first(saves);
+    if (!write) return found;
+    await store(write);
+    return {};
+  };
+  self.onmessage = ({ data }) => { turn = turn.then(() => answer(data)).catch(e => ({ refused: String(e) })).then(m => self.postMessage(m)); };
+  self.postMessage({ tick: 0 });                               // it is here
+}
+if (!self.onmessage) keepSaves();                              // web/worker.js sets that before it loads this script

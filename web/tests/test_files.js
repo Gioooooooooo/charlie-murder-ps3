@@ -29,7 +29,7 @@ async function open({ files = FILES, faults = [], pause = 0.03, silent = 600, bl
   }
   const told = [0], store = (words, i, n) => { if (i === 2 && told.at(-1) !== n) told.push(n); return Atomics.store(words, i, n); };          // told: what the player hears of the line, one after the other: the word LINE
   const g = { ctl: new Int32Array(new SharedArrayBuffer(12)), told, progress: [], spent: 0, server: await serve(files, line), nodes: {},
-    ...new Function('XMLHttpRequest', 'Atomics', source + '\nreturn { openServer, readAhead, mountTitle };')(XMLHttpRequest, Object.assign(Object.create(Atomics), { store })) };
+    ...new Function('XMLHttpRequest', 'Atomics', 'self', source + '\nreturn { openServer, readAhead, mountTitle };')(XMLHttpRequest, Object.assign(Object.create(Atomics), { store }), { onmessage() { } }) };
   const { server } = g, { asked } = server;
   servers.push(server);
   for (const f of faults) server.fault(...f);
