@@ -72,8 +72,9 @@ Get-ChildItem $dst -Recurse -File -Include *.sh, Makefile | ForEach-Object {
     [IO.File]::WriteAllText($_.FullName, $t)
 }
 
-# never ship game data: fail if anything game-like slipped in
-$bad = Get-ChildItem $dst -Recurse -File -Include *.xex, *.xnb, *.xwb, *.xsb, *.xgs, *.rsxt, *.cmwb, *.img, *.pkg, game*.c, game.h
+# never ship game data: fail if anything game-like slipped in, or anything from a folder made for the browser
+$bad = @(Get-ChildItem $dst -Recurse -File -Include *.xex, *.xnb, *.xwb, *.xsb, *.xgs, *.rsxt, *.cmwb, *.img, *.pkg, *.wasm, *.glsl, *.params, game*.c, game.h, charlie.js, celllink-web*) +
+       @(Get-ChildItem $dst -Recurse -File | Where-Object { $_.FullName.Substring($dst.Length) -match '\\Web Games\\| \(Web\)\\' })
 if ($bad) { throw "game data in the release: $($bad.FullName -join ', ')" }
 
 $zip = "$Out\$name.zip"

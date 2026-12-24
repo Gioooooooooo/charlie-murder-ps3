@@ -74,7 +74,7 @@ def main():
     a = ap.parse_args()
 
     work = os.path.abspath(a.work_dir)
-    if os.path.commonpath([work, REPO]) == REPO:
+    if os.path.splitdrive(work)[0].lower() == os.path.splitdrive(REPO)[0].lower() and os.path.commonpath([work, REPO]) == REPO:
         sys.exit("refusing to extract game data inside the repository: pick a WORK_DIR elsewhere")
 
     if os.path.isdir(a.package):
@@ -85,7 +85,12 @@ def main():
     else:
         game = os.path.join(work, "game")
         print("[1/3] STFS extract ->", game)
-        Stfs(a.package).extract(game)
+        try:
+            Stfs(a.package).extract(game)
+        except IOError as e:
+            if e.errno is not None:      # not the package: the disk is full, or a file can't be written
+                raise
+            sys.exit("The package is damaged or not complete (%s). Copy it from your Xbox 360 again." % e)
 
     img_path = os.path.join(work, "unpacked", "game.exe.xex.img")
     os.makedirs(os.path.dirname(img_path), exist_ok=True)
