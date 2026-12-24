@@ -13,6 +13,7 @@ HOW TO USE
   3. Drag your Charlie Murder Xbox Live Arcade package file (the STFS/LIVE file from your
      Xbox 360 or a backup of it), or a folder extracted from it, onto
      "Make Charlie Murder PKG.bat".
+     (The version for the browser is made by the CellLink Game Builder, which has this builder in it.)
   4. Wait. The first run downloads the PS3 compiler (~500 MB, once) and takes a while;
      you get "Charlie Murder (PS3).pkg" and the folder "Charlie Murder (RPCS3)" next to your game file.
      Options (PowerShell, builder\build-pkg.ps1): -Target ps3|rpcs3, -Rpcs3Dir <your RPCS3 folder> (installs the
