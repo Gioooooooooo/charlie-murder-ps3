@@ -12,7 +12,8 @@ For every Content/fx/*.xnb this writes, next to the converter's output (<out>/fx
                  (scalar parameters live in .x of a Xenos float4 register, arrays in
                  consecutive registers; bool parameters are float constants 0 / 1)
 
-The outputs are derived from the game and stay outside the repository.
+Each output is a new file that takes the old one's place, because the old one can be linked into a player's
+folder for the browser. The outputs are derived from the game and stay outside the repository.
 
     python tools/build_effects.py --game <extracted>/Content --out <converter output> [--cgcomp]
 """
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -28,6 +30,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import content  # noqa: E402
 from content import effect, xenos2cg  # noqa: E402
+
+
+def write(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
 
 
 def param_defaults(fx):
@@ -138,12 +146,9 @@ def main():
                         v = [1.0 if v[0] else 0.0, 0.0, 0.0, 0.0]
                     lines.append("default {} {}".format(const, " ".join(repr(float(x)) for x in v)))
         base = os.path.join(out_dir, name)
-        with open(base + ".fcg", "w", newline="\n") as fh:
-            fh.write(cg)
-        with open(base + ".glsl", "w", newline="\n") as fh:
-            fh.write(cg_to_glsl(cg, meta))
-        with open(base + ".params", "w", newline="\n") as fh:
-            fh.write("\n".join(lines) + "\n")
+        write(base + ".fcg", cg)
+        write(base + ".glsl", cg_to_glsl(cg, meta))
+        write(base + ".params", "\n".join(lines) + "\n")
         done.append(name)
         print(f"{name}: {len(meta.get('uniforms', {}))} constants, {len(meta.get('bools', {}))} bools, "
               f"{len(meta.get('samplers', {}))} samplers")
@@ -151,18 +156,16 @@ def main():
     if a.cgcomp and done:
         d = os.path.abspath(out_dir)
         wsl_dir = "/mnt/" + d[0].lower() + d[2:].replace("\\", "/")
-        # wsl.exe re-parses its command line, so the loop goes through a script file
+        # wsl.exe re-parses its command line, so bash reads the loop from its input
         script = ("export PS3DEV=/usr/local/ps3dev LD_LIBRARY_PATH=/usr/local/ps3dev/cg/lib64\n"
-                  "cd '" + wsl_dir + "'\n"
+                  "bad=0\ncd " + shlex.quote(wsl_dir) + " || exit 1\n"
                   "for n in " + " ".join(done) + "; do\n"
-                  "  if timeout 120 $PS3DEV/bin/cgcomp -f -Wcg,-nofastprecision $n.fcg $n.fpo >/dev/null 2>&1; "
-                  "then echo \"$n.fpo ok\"; else echo \"$n.fpo FAILED\"; fi\n"
-                  "done\n")
-        sh = os.path.join(out_dir, "_cgcomp.sh")
-        with open(sh, "w", newline="\n") as fh:
-            fh.write(script)
-        subprocess.run(["wsl", "-d", a.distro, "-u", "root", "--", "bash", wsl_dir + "/_cgcomp.sh"], check=False)
-        os.remove(sh)
+                  "  if timeout 120 $PS3DEV/bin/cgcomp -f -Wcg,-nofastprecision $n.fcg $n.fpo.tmp </dev/null >/dev/null 2>&1; "
+                  "then mv -f $n.fpo.tmp $n.fpo; echo \"$n.fpo ok\"; else rm -f $n.fpo.tmp; echo \"$n.fpo FAILED\"; bad=1; fi\n"
+                  "done\n"
+                  "exit $bad\n")
+        if subprocess.run(["wsl", "-d", a.distro, "-u", "root", "--", "bash", "-s"], input=script.encode()).returncode:
+            sys.exit("not every effect could be compiled for the PS3")
 
 
 if __name__ == "__main__":

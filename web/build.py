@@ -5,6 +5,7 @@
   c        the game's CIL to C                                -> BUILD/gen
   wasm     Emscripten: that C, runtime/, xna/native, web/*.c  -> BUILD/site/charlie.wasm, loader.js
 
+With --compiler the first stage is left out and cil2c comes from that folder, as in a release of the PKG builder (builder/bin).
 An object is rebuilt when its source, a header it included, or the flags changed. Everything in BUILD comes from
 the game: it must stay outside every repository and off public servers. Only loader.js holds nothing of the game: it is
 the same for everybody's build, and a website serves it (web/site.py). EMSDK_DIR is the folder with install/ and
@@ -66,7 +67,7 @@ def compile_all(sources, out_dir, flags, jobs):
 
     def one(s):
         o = objs[s]
-        r = subprocess.run(EMCC + flags + ["-c", s, "-o", o + ".tmp.o", "-MD", "-MF", o + ".d"], capture_output=True, text=True, env=ENV)
+        r = subprocess.run(EMCC + flags + ["-c", s, "-o", o + ".tmp.o", "-MD", "-MF", o + ".d"], capture_output=True, encoding="utf-8", errors="replace", env=ENV)
         if r.returncode == 0:
             os.replace(o + ".tmp.o", o)
         return s, r.returncode, r.stderr
@@ -82,14 +83,15 @@ def compile_all(sources, out_dir, flags, jobs):
     return [objs[s] for s in sources]
 
 
-def generate(game, build):
+def generate(game, build, compiler):
     """cil2c into a new folder; only files that changed replace the old ones, so that the rest is not compiled again."""
     gen, new = os.path.join(build, "gen"), os.path.join(build, "gen.new")
     os.makedirs(gen, exist_ok=True)
     shutil.rmtree(new, ignore_errors=True)               # of a run that was stopped
     os.makedirs(new)
-    run(["dotnet", f"{build}/cil2c/cil2c.dll", "-o", f"{new}/game", "--split", "24", "--warm-up", "2000", "--include", "xna_native.h", "--include", "cmaudio.h",
-         game, f"{build}/bin/Cil2C.Xna.dll", f"{build}/bin/Cil2C.Corlib.dll"])
+    cil2c, dlls = ([f"{compiler}/cil2c.exe"], compiler) if compiler else (["dotnet", f"{build}/cil2c/cil2c.dll"], f"{build}/bin")
+    run([*cil2c, "-o", f"{new}/game", "--split", "24", "--warm-up", "2000", "--include", "xna_native.h", "--include", "cmaudio.h",
+         game, f"{dlls}/Cil2C.Xna.dll", f"{dlls}/Cil2C.Corlib.dll"])
     names = {os.path.basename(p) for p in glob.glob(f"{new}/game*")}
     for old in glob.glob(f"{gen}/game*"):
         if os.path.basename(old) not in names:
@@ -113,6 +115,7 @@ def main():
     ap.add_argument("game", help="the game's CIL assembly (game.exe)")
     ap.add_argument("build", help="output folder, outside the repository")
     ap.add_argument("--stage", default="managed,c,wasm")
+    ap.add_argument("--compiler", help="folder with cil2c.exe, Cil2C.Xna.dll and Cil2C.Corlib.dll")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--quick", action="store_true", help="link without wasm-opt: for testing changes, the result is slower")
     a = ap.parse_args()
@@ -126,11 +129,11 @@ def main():
         d = os.path.dirname(d)
     stages = a.stage.split(",")
     os.makedirs(build, exist_ok=True)
-    if "managed" in stages:
+    if "managed" in stages and not a.compiler:
         for proj, out in (("compiler/Cil2C/Cil2C.csproj", "cil2c"), ("xna/Xna/Cil2C.Xna.csproj", "bin")):
             run(["dotnet", "build", f"{REPO}/{proj}", "-c", "Release", "-o", f"{build}/{out}", "--nologo", "-v", "q", "-clp:ErrorsOnly"])
     if "c" in stages:
-        generate(os.path.abspath(a.game), build)
+        generate(os.path.abspath(a.game), build, a.compiler and os.path.abspath(a.compiler))
     if "wasm" in stages:
         repo = REPO.replace("\\", "/")
         # no folder of this PC in the module: a player's name can be in it
@@ -139,7 +142,7 @@ def main():
         objs = compile_all([f"{repo}/{s}" for s in NATIVE], f"{build}/obj", ["-O3"] + BASE + inc, a.jobs)
         objs += compile_all(game, f"{build}/obj", ["-O2"] + BASE + inc, a.jobs)
         os.makedirs(f"{build}/site", exist_ok=True)
-        with open(f"{build}/obj/link.rsp", "w") as f:
+        with open(f"{build}/obj/link.rsp", "w", encoding="utf-8") as f:
             f.write("\n".join('"' + o.replace("\\", "/") + '"' for o in objs))
         t0 = time.time()
         r = subprocess.run(EMCC + [f"@{build}/obj/link.rsp", "-O1" if a.quick else "-O2", "-o", f"{build}/site/charlie.js"] + LINK, env=ENV)

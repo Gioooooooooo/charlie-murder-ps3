@@ -147,6 +147,7 @@ cmgfx patches into the program (RSX) or sets as a uniform (PC). The translated p
 SpriteBatch does; `motionblur` and `worldmap` also read unit 1 (`GraphicsDevice.Textures[1]`).
 14 of the 15 effects translate (`main.old`, unused by the game, has runtime loop counts) and
 all 14 compile with `cgcomp`; on the PC the 12 the game loads compile as GLSL.
+The PKG builder (`builder/build-pkg.ps1`) runs the tool for every target; copies that an older one made lack the programs.
 
 TTY lines of the RPCS3 run with the effects:
 

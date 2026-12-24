@@ -37,6 +37,10 @@ the only one this port has a profile for. Browsers start sound only after a key 
 
 Saves are kept by the browser (IndexedDB) for this address. Clearing the site's data deletes them.
 
+Players need none of this: the CellLink Game Builder runs `builder/build-pkg.ps1 -Target web`, which makes the folder for the website's page from
+the player's own package. It uses the work folder of the PS3 build, and `build.py --compiler builder/bin`, a finished cil2c, instead of the .NET SDK.
+The compiler's setup and the folder maker belong to the Game Builder and are not in this repository.
+
 `build.py --stage managed,c,wasm` picks stages, `--jobs` the parallel compiles, and `--quick` links in seconds without
 the final optimiser, for development.
 

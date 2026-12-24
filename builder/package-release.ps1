@@ -8,8 +8,9 @@
     README.txt, LICENSE
     builder\  build-pkg.ps1, setup-wsl.ps1, python\ (embeddable CPython),
               bin\ (cil2c.exe self-contained, Cil2C.Corlib.dll, Cil2C.Xna.dll)
-    tools\, content\              package extraction and content conversion (Python)
+    tools\, content\              package extraction, content conversion and effect programs (Python)
     runtime\, xna\native\, ps3\   sources the PS3 build compiles
+    web\                          sources and script of the build for the browser (-Target web, with the CellLink Game Builder)
   No game data: the builder works from the user's own copy.
 #>
 param(
@@ -57,7 +58,8 @@ function Put($rel) {
     }
 }
 'builder\build-pkg.ps1', 'builder\setup-wsl.ps1',
-'tools\extract_package.py', 'tools\stfs_extract.py', 'tools\convert_content.py',
+'tools\extract_package.py', 'tools\stfs_extract.py', 'tools\convert_content.py', 'tools\build_effects.py',
+'web\build.py', 'web\charlie_web.c', 'web\charlie_web.h', 'web\cmaudio_web.c', 'web\cmgfx_web.c', 'web\net_web.c',
 'content', 'runtime', 'ps3\build_game.sh', 'ps3\charlie',
 'xna\native\xna_native.c', 'xna\native\xna_native.h', 'xna\native\xna_net.c', 'xna\native\xna_crypto.c', 'xna\native\xna_crypto.h', 'xna\native\xna_celllink.c', 'xna\native\xna_celllink.h', 'xna\native\monocypher', 'xna\native\xbox_pad.c', 'xna\native\xbox_pad.h',
 'xna\native\rsx', 'xna\native\audio', 'LICENSE' | ForEach-Object { Put $_ }
