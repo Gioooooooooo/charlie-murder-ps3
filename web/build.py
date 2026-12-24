@@ -42,6 +42,12 @@ LINK = ["-sSUPPORT_LONGJMP=wasm", "-sENVIRONMENT=worker", "-sALLOW_MEMORY_GROWTH
         "-sEXPORTED_FUNCTIONS=_main", "-sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,HEAPF64", "--profiling-funcs"]
 
 
+def tell(line):
+    """a line for the CellLink Game Builder's window: a part begins, or how far it is (engine.py there)"""
+    if os.environ.get("CELLLINK_PROGRESS"):
+        os.write(2, f"##{line}\n".encode())
+
+
 def run(cmd):
     r = subprocess.run(cmd)
     if r.returncode:
@@ -63,7 +69,7 @@ def compile_all(sources, out_dir, flags, jobs):
     os.makedirs(out, exist_ok=True)
     objs = {s: os.path.join(out, os.path.splitext(os.path.basename(s))[0] + ".o") for s in sources}
     todo = sorted((s for s in sources if not fresh(objs[s], s)), key=os.path.getsize, reverse=True)
-    t0, failed = time.time(), 0
+    t0, failed, done, total = time.time(), 0, 0, sum(map(os.path.getsize, todo))
 
     def one(s):
         o = objs[s]
@@ -74,6 +80,8 @@ def compile_all(sources, out_dir, flags, jobs):
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for s, rc, err in ex.map(one, todo):
+            done += os.path.getsize(s)
+            tell(f" {done} {total}")
             if rc:
                 failed += 1
                 print(f"FAILED {os.path.basename(s)}\n" + "\n".join([l for l in err.splitlines() if "error" in l][:8] or err.splitlines()[-8:]), flush=True)
@@ -133,17 +141,21 @@ def main():
         for proj, out in (("compiler/Cil2C/Cil2C.csproj", "cil2c"), ("xna/Xna/Cil2C.Xna.csproj", "bin")):
             run(["dotnet", "build", f"{REPO}/{proj}", "-c", "Release", "-o", f"{build}/{out}", "--nologo", "-v", "q", "-clp:ErrorsOnly"])
     if "c" in stages:
+        tell('{"t":"part","id":"code"}')
         generate(os.path.abspath(a.game), build, a.compiler and os.path.abspath(a.compiler))
     if "wasm" in stages:
         repo = REPO.replace("\\", "/")
         # no folder of this PC in the module: a player's name can be in it
         inc = [f"-I{repo}/{i}" for i in INCLUDES] + [f"-I{build}/gen", f"-ffile-prefix-map={repo}=/cm", f"-ffile-prefix-map={build}=/cm-build"]
         game = sorted(p.replace("\\", "/") for p in glob.glob(f"{build}/gen/game*.c"))
+        tell('{"t":"part","id":"runtime"}')
         objs = compile_all([f"{repo}/{s}" for s in NATIVE], f"{build}/obj", ["-O3"] + BASE + inc, a.jobs)
+        tell('{"t":"part","id":"game"}')
         objs += compile_all(game, f"{build}/obj", ["-O2"] + BASE + inc, a.jobs)
         os.makedirs(f"{build}/site", exist_ok=True)
         with open(f"{build}/obj/link.rsp", "w", encoding="utf-8") as f:
             f.write("\n".join('"' + o.replace("\\", "/") + '"' for o in objs))
+        tell('{"t":"part","id":"link"}')
         t0 = time.time()
         r = subprocess.run(EMCC + [f"@{build}/obj/link.rsp", "-O1" if a.quick else "-O2", "-o", f"{build}/site/charlie.js"] + LINK, env=ENV)
         if r.returncode:

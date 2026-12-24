@@ -35,6 +35,10 @@
 .PARAMETER GameBuilder
   web only: the folder of the CellLink Game Builder, whose compiler setup and folder maker are used. Default: the folder
   above this builder's, as in the Game Builder's zip.
+.PARAMETER KeyFile
+  web only: your Xbox 360 key file. The Game Builder's own unpacker (ps3\builder\xexunpack.py) works with it, so no other one is needed.
+.PARAMETER Look
+  web only: say what is needed, and stop.
 .PARAMETER BuilderVersion
   web only: what the folder's list names as the builder's version.
 .PARAMETER Jobs
@@ -43,6 +47,7 @@
 param(
     [string]$Game = '',
     [string]$XexTool = '',
+    [string]$KeyFile = '',
     [string]$OutDir = '',
     [ValidateSet('both', 'ps3', 'rpcs3', 'web')][string]$Target = 'both',
     [string]$Rpcs3Dir = '',
@@ -52,6 +57,7 @@ param(
     [int]$Jobs = 0,
     [switch]$NoPrompt,
     [switch]$NoAudio,
+    [switch]$Look,
     [switch]$KeepWork
 )
 $ErrorActionPreference = 'Stop'
@@ -71,9 +77,13 @@ New-Item -ItemType Directory -Force $Home_ | Out-Null
 $SettingsFile = "$Home_\settings.json"
 $Settings = if (Test-Path $SettingsFile) { Get-Content $SettingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
 
-function Step($n, $m) { Write-Host ''; Write-Host "[$n/$Steps] $m" -ForegroundColor Cyan }
+# $part, $code, $with: for the Game Builder's window (Tell and Part are in its ps3\builder\web-target.ps1)
+function Step($n, $m, $part) { Write-Host ''; Write-Host "[$n/$Steps] $m" -ForegroundColor Cyan; if ($Kit -and $part) { Part $part } }
 function Say($m) { Write-Host "      $m" }
-function Fail($m) { Write-Host ''; Write-Host "ERROR: $m" -ForegroundColor Red; exit 1 }
+function Fail($m, $code = 'other', $with = @{}) {
+    if ($Kit) { Tell (@{ t = 'error'; code = $code } + $with) }
+    Write-Host ''; Write-Host "ERROR: $m" -ForegroundColor Red; exit 1
+}
 function WslPath($p) { return '/mnt/' + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/') }
 function Save-Setting($k, $v) {
     $Settings | Add-Member -NotePropertyName $k -NotePropertyValue $v -Force
@@ -88,18 +98,26 @@ function Pick-File($title, $filter) {
     return ''
 }
 
+$Kit = $null
+if ($Web) {
+    $Kit = @($GameBuilder, (Split-Path -Parent $Root)) | Where-Object { $_ -and (Test-Path -LiteralPath "$_\ps3\builder\setup-web-tools.py") -and (Test-Path -LiteralPath "$_\web\webfolder.py") } | Select-Object -First 1
+    if (-not $Kit) { Fail 'the version for the browser is made by the CellLink Game Builder: drag your game onto "Make PS3 Game.bat" there.' }
+    $Repo = $Kit
+    . "$Kit\ps3\builder\web-target.ps1"      # Tell, Part, Need, Assert-Room, $WebTools
+}
+
 Write-Host '==========================================================' -ForegroundColor Yellow
 Write-Host " Charlie Murder -> $(if ($Web) { 'browser' } else { 'PS3 PKG' }) builder (cil2c port)" -ForegroundColor Yellow
 Write-Host '==========================================================' -ForegroundColor Yellow
 
 # ---------------------------------------------------------------- inputs
 if (-not $Game) { $Game = Pick-File 'Select your Charlie Murder Xbox Live Arcade package' 'All files (*.*)|*.*' }
-if (-not $Game -or -not (Test-Path $Game)) { Fail 'drag your Charlie Murder package (or the folder extracted from it) onto "Make Charlie Murder PKG.bat".' }
-$Game = (Resolve-Path $Game).Path
-if (Test-Path $Game -PathType Container) {
-    if (-not (Test-Path "$Game\game.exe.xex")) {
+if (-not $Game -or -not (Test-Path -LiteralPath $Game)) { Fail 'drag your Charlie Murder package (or the folder extracted from it) onto "Make Charlie Murder PKG.bat".' }
+$Game = (Resolve-Path -LiteralPath $Game).Path
+if (Test-Path -LiteralPath $Game -PathType Container) {
+    if (-not (Test-Path -LiteralPath "$Game\game.exe.xex")) {
         # a folder that holds the package file: take the largest file in it
-        $cand = Get-ChildItem $Game -File | Sort-Object Length -Descending | Select-Object -First 1
+        $cand = Get-ChildItem -LiteralPath $Game -File | Sort-Object Length -Descending | Select-Object -First 1
         if (-not $cand) { Fail "$Game has neither game.exe.xex nor a package file in it." }
         $Game = $cand.FullName
     }
@@ -109,32 +127,32 @@ $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 Say "game:   $Game"
 
 $Work = "$Home_\work"
-$stamp = "{0}|{1}|{2}" -f $Game, (Get-Item $Game).Length, (Get-Item $Game).LastWriteTimeUtc.Ticks
+$stamp = "{0}|{1}|{2}" -f $Game, (Get-Item -LiteralPath $Game).Length, (Get-Item -LiteralPath $Game).LastWriteTimeUtc.Ticks
 function Same-Input { return (Test-Path "$Work\input.txt") -and ((Get-Content "$Work\input.txt" -Raw).Trim() -eq $stamp) }
 # the work of a PS3 build from another file stays as it is
 if ($Web -and (Test-Path "$Work\input.txt") -and -not (Same-Input)) { $Work = "$Home_\work-web" }
 $sameGame = Same-Input
 $drive = Get-PSDrive ($Home_.Substring(0, 1))
 if ($Web) {
-    $Kit = @($GameBuilder, (Split-Path -Parent $Root)) | Where-Object { $_ -and (Test-Path "$_\ps3\builder\setup-web-tools.py") -and (Test-Path "$_\web\webfolder.py") } | Select-Object -First 1
-    if (-not $Kit) { Fail 'the version for the browser is made by the CellLink Game Builder: drag your game onto "Make PS3 Game.bat" there.' }
-    $Tools = "$env:USERPROFILE\CellLinkGameBuilder\web-tools\" + (Get-Content "$Kit\ps3\builder\web-tools.json" -Raw | ConvertFrom-Json).version
+    $Tools = $WebTools
     $Dest = "$OutDir\$WebName"
     # MB that are still to be written: compiled code, the compiler, the extracted package, the converted content
     $need = 200
-    if (-not (Test-Path "$Tools\emscripten_config")) { $need += 420 }
-    if (-not ($sameGame -and (Test-Path "$Work\managed\game.exe"))) { $need += $(if (Test-Path $Game -PathType Container) { 50 } else { 450 }) }
+    if (-not (Test-Path -LiteralPath "$Tools\emscripten_config")) { $need += 420 }
+    Show-WebTools
+    if (-not ($sameGame -and (Test-Path "$Work\managed\game.exe"))) { $need += $(if (Test-Path -LiteralPath $Game -PathType Container) { 50 } else { 450 }) }
     if (-not ($sameGame -and (Test-Path "$Work\content\_report.json"))) { $need += 1500 }
     elseif (-not $NoAudio -and -not (Test-Path "$Work\content\sfx\_audio_report.json")) { $need += 700 }
-    if ($drive.Free -lt $need * 1MB) { Fail ("about {0:N1} GB of free space is needed on {1}: (only {2:N1} GB free)." -f ($need / 1024), $drive.Name, ($drive.Free / 1GB)) }
+    Assert-Room $Home_ ($need * 1MB) 'the work files'
     # the folder's files are links to the converted ones, but on another drive they are copies
-    $destDrive = Get-PSDrive ($Dest.Substring(0, 1)) -ErrorAction SilentlyContinue
-    if ($destDrive -and $destDrive.Name -ne $drive.Name -and $destDrive.Free -lt 1500MB -and -not (Test-Path -LiteralPath "$Dest\celllink-web.json")) {
-        Fail ("about 1.5 GB of free space is needed on {0}: for the game's folder (only {1:N1} GB free)." -f $destDrive.Name, ($destDrive.Free / 1GB))
-    }
+    if ($Dest.Substring(0, 1) -ne $drive.Name -and -not (Test-Path -LiteralPath "$Dest\celllink-web.json")) { Assert-Room $Dest 1500MB 'the game''s folder' }
 } elseif ($drive.Free -lt 8GB) { Fail ("about 8 GB of free space is needed on {0}: (only {1:N1} GB free)." -f $drive.Name, ($drive.Free / 1GB)) }
 
-if (-not $XexTool) {
+if ($KeyFile -and $Kit -and -not $XexTool) {
+    $XexTool = "$Kit\ps3\builder\xexunpack.py"
+    $env:CELLLINK_KEY_FILE = (Resolve-Path -LiteralPath $KeyFile).Path
+}
+if (-not $XexTool -and -not $Look) {
     $found = @(Get-ChildItem $Root, "$Root\xextool" -File -ErrorAction SilentlyContinue |
                Where-Object { $_.Name -match '^(xextool\.exe|xexunpack(\.py|\.exe)?)$' } | Select-Object -First 1)
     if ($found) { $XexTool = $found[0].FullName }
@@ -147,18 +165,22 @@ if (-not $XexTool) {
         if (-not $XexTool) { Fail 'a XEX unpacker is needed (this builder ships no keys).' }
     }
 }
-Save-Setting 'xex_tool' $XexTool
+if (-not $KeyFile -and -not $Look) { Save-Setting 'xex_tool' $XexTool }
 Say "unpacker: $XexTool"
 
 if (-not $Python) { $Python = "$Builder\python\python.exe" }
 if (-not (Test-Path $Python)) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
-if (-not $Python) { Fail 'Python not found (the release zip has its own in builder\python).' }
+if (-not $Python) { Fail 'Python not found (the release zip has its own in builder\python).' 'other.broken' }
 $Cil2C = "$Builder\bin\cil2c.exe"
-if (-not (Test-Path $Cil2C)) { Fail "missing $Cil2C (use the release zip, or run builder\package-release.ps1)." }
+if (-not (Test-Path $Cil2C)) { Fail "missing $Cil2C (use the release zip, or run builder\package-release.ps1)." 'other.broken' }
 
 if ($Web) {      # before the long work: can the folder be made there?
     & $Python -I -X utf8 "$Kit\web\webfolder.py" cm $Dest --look
-    if ($LASTEXITCODE) { Fail 'the folder for the browser can''t be made there (see above). Choose another place with -OutDir.' }
+    if ($LASTEXITCODE) {
+        Fail 'the folder for the browser can''t be made there (see above). Choose another place with -OutDir.' 'other.place' @{ folder = $Dest }
+    }
+    if ($Look -or $env:CELLLINK_PROGRESS) { Need-Decoder "$(if ($sameGame) { $Work } else { "$Home_\work-new" })\content\sfx\_audio_report.json" }
+    Stop-Looking
 }
 if ((Test-Path "$Work\input.txt") -and -not $sameGame) {
     Say 'a different game file than last time: starting over'
@@ -170,7 +192,7 @@ $started = Get-Date
 
 # ---------------------------------------------------------------- 1. toolchain
 if ($Web) {
-    Step 1 'the compiler for the browser version'
+    Step 1 'the compiler for the browser version' 'tools'
     & $Python -I -X utf8 -u "$Kit\ps3\builder\setup-web-tools.py" --to $Tools
     if ($LASTEXITCODE) { Fail 'the compiler for the browser version is not complete (see above). Start again to go on.' }
 } else {
@@ -181,16 +203,16 @@ if ($Web) {
 }
 
 # ---------------------------------------------------------------- 2. extract
-Step 2 'extract the package and the game code'
-$GameFiles = if (Test-Path $Game -PathType Container) { $Game } else { "$Work\game" }
+Step 2 'extract the package and the game code' 'extract'
+$GameFiles = if (Test-Path -LiteralPath $Game -PathType Container) { $Game } else { "$Work\game" }
 if (-not (Test-Path "$Work\managed\game.exe")) {
     & $Python "$Root\tools\extract_package.py" $Game $Work --xexunpack $XexTool
-    if ($LASTEXITCODE) { Fail 'extraction failed: is this the Charlie Murder XBLA package, and does your XEX unpacker work?' }
+    if ($LASTEXITCODE) { Fail 'extraction failed: is this the Charlie Murder XBLA package, and does your XEX unpacker work?' 'changed-copy' }
 } else { Say 'already done' }
-if (-not (Test-Path "$GameFiles\Content")) { Fail "$GameFiles has no Content folder: this does not look like Charlie Murder." }
+if (-not (Test-Path -LiteralPath "$GameFiles\Content")) { Fail "$GameFiles has no Content folder: this does not look like Charlie Murder." }
 
 # ---------------------------------------------------------------- 3. content
-Step 3 "convert the content$(if (-not $Web) { ' for the PS3' }) (the longest step)"
+Step 3 "convert the content$(if (-not $Web) { ' for the PS3' }) (the longest step)" 'sound'
 $Content = "$Work\content"
 $converted = Test-Path "$Content\_report.json"
 $sound = Test-Path "$Content\sfx\_audio_report.json"      # written after the last bank
@@ -198,8 +220,11 @@ if (-not $converted -or -not $sound) {
     $args3 = @("$Root\tools\convert_content.py", '--game', "$GameFiles\Content", '--out', $Content)
     $ff = $null
     if (-not $NoAudio) {
-        $ff = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
-        if ($ff -and -not ((& $ff -hide_banner -decoders 2>$null) -match '\bxma2\b')) { $ff = $null }
+        if ($Web) { $ff = Find-Decoder }
+        else {
+            $ff = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+            if ($ff -and -not ((& $ff -hide_banner -decoders 2>$null) -match '\bxma2\b')) { $ff = $null }
+        }
     }
     if ($ff) { $args3 += @($(if ($converted) { '--audio-only' } else { '--audio-build' }), '--ffmpeg', $ff); Say "audio: decoding the XMA sound with $ff" }
     elseif ($NoAudio) { Say 'audio: skipped (-NoAudio), so the game will be silent' }
@@ -239,17 +264,18 @@ if ($Web) {
     } finally { $env:EMSDK_DIR = $null; $me.PriorityClass = $normal }
     if ($LASTEXITCODE) { Fail 'compiling for the browser failed (see above). Start again to go on: what has been compiled stays.' }
 
-    Step 5 'the folder for the browser'
+    Step 5 'the folder for the browser' 'folder'
     & $Python -I -X utf8 -u "$Kit\web\webfolder.py" cm $Dest --build $WebBuild --files $GameFiles --content $Content --version $BuilderVersion
-    if ($LASTEXITCODE) { Fail 'the folder was not made (see above). If the game is open in the browser, close it there; then start again.' }
-    $silent = (Get-Content -LiteralPath "$Dest\celllink-web.json" -Raw -Encoding utf8 | ConvertFrom-Json).missing -contains 'sound'
+    if ($LASTEXITCODE) { Fail 'the folder was not made (see above). If the game is open in the browser, close it there; then start again.' 'other.open' }
+    $missing = @((Get-Content -LiteralPath "$Dest\celllink-web.json" -Raw -Encoding utf8 | ConvertFrom-Json).missing)
+    Tell @{ t = 'done'; folder = $Dest; name = $WebName; missing = $missing }
     if (-not $KeepWork) { Remove-Item -Recurse -Force "$Work\unpacked" -ErrorAction SilentlyContinue }
 
     Write-Host ''
     Write-Host '==========================================================' -ForegroundColor Green
     Write-Host (" Done in {0:N0} min" -f ((Get-Date) - $started).TotalMinutes) -ForegroundColor Green
     Write-Host " Browser: $Dest" -ForegroundColor Green
-    if ($silent) { Write-Host '   no sound: install FFmpeg ("winget install Gyan.FFmpeg") and run again.' -ForegroundColor Yellow }
+    if ($missing -contains 'sound') { Write-Host '   no sound: install FFmpeg ("winget install Gyan.FFmpeg") and run again.' -ForegroundColor Yellow }
     Write-Host '==========================================================' -ForegroundColor Green
     Write-Host ' To play: open the game''s page on the CellLink website in Chrome, Edge or Firefox, press "Web play" and choose this folder.'
     Write-Host " Work files (re-used by the next build): $Work"

@@ -40,6 +40,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from content import xnb, texture, spritefont, effect, ucode, rsx, xact, oracle  # noqa: E402
 
 
+def tell(line):
+    """a line for the CellLink Game Builder's window: a part begins, or how far it is (engine.py there)"""
+    if os.environ.get("CELLLINK_PROGRESS"):
+        os.write(2, f"##{line}\n".encode())
+
+
 def _rel_noext(rel):
     return os.path.splitext(rel)[0]
 
@@ -240,7 +246,8 @@ def main(argv=None):
         from content import audio_banks
         sfx = os.path.join(args.game, "sfx")
         rep = audio_banks.build_all(sfx, os.path.join(args.out, "sfx"), ffmpeg=args.ffmpeg, codec=args.audio_codec,
-                                    jobs=args.jobs, cache_dir=args.audio_cache)
+                                    jobs=args.jobs, cache_dir=args.audio_cache,
+                                    progress=lambda done, total: tell(f" {done} {total}"))
         with open(os.path.join(args.out, "sfx", "_audio_report.json"), "w", encoding="utf-8") as f:
             json.dump(rep, f, indent=1)
         if args.audio_only:
@@ -257,10 +264,12 @@ def main(argv=None):
     jobs.sort(key=lambda j: -os.path.getsize(j[0]))  # big files first
     t0 = time.time()
     results = []
+    tell('{"t":"part","id":"convert"}')
     if args.jobs > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(args.jobs) as ex:
             for r in ex.map(_job, jobs, chunksize=1):
                 results.append(r)
+                tell(f" {len(results)} {len(jobs)}")
                 print(json.dumps(r), flush=True)
     else:
         for j in jobs:

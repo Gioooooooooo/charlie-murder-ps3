@@ -196,7 +196,7 @@ def _cached_decode(ffmpeg, cache_dir, bank, entry, xma, codec, ima_block):
 # ----------------------------------------------------------------------------- wave banks
 
 def build_wavebank(xwb_path: str, out_path: str, ffmpeg: str, codec: int, streamed: bool | None = None,
-                   jobs: int = 8, cache_dir: str | None = None, log=print) -> dict:
+                   jobs: int = 8, cache_dir: str | None = None, log=print, decoded_bytes=lambda n: None) -> dict:
     """Decode every entry of an XACT wave bank and write the runtime wave bank (.cmwb)."""
     wb = xact.read_wavebank_header(xwb_path)
     if streamed is None:
@@ -214,7 +214,10 @@ def build_wavebank(xwb_path: str, out_path: str, ffmpeg: str, codec: int, stream
         return _cached_decode(ffmpeg, cache_dir, bank, entry, xma, codec, ima_block)
 
     with ThreadPoolExecutor(max(1, jobs)) as ex:
-        decoded = list(ex.map(work, wb.entries))
+        decoded = []
+        for entry, d in zip(wb.entries, ex.map(work, wb.entries)):
+            decoded.append(d)
+            decoded_bytes(entry.length)
     # FFmpeg's XMA decoder returns 384-640 samples fewer than XACT's Duration, and the IMA
     # encoder pads the last block with silence (no 'fact' chunk through a pipe). The runtime
     # plays XACT's Duration, or all decoded blocks when they are shorter.
@@ -409,7 +412,7 @@ def build_soundbank(xsb_path: str, xgs_path: str, out_path: str, wave_counts: di
 # ----------------------------------------------------------------------------- whole project
 
 def build_all(sfx_dir: str, out_dir: str, ffmpeg: str = "ffmpeg", codec: str = "ima", jobs: int = 8,
-              stream_banks=("music", "track"), cache_dir: str | None = None, log=print) -> dict:
+              stream_banks=("music", "track"), cache_dir: str | None = None, log=print, progress=lambda done, total: None) -> dict:
     """Every .xwb/.xsb/.xgs in sfx_dir -> out_dir (runtime files) + a report dict.
     stream_banks: banks the runtime streams from disk (music is a streaming bank in XACT;
     track is an in-memory bank there, 18 x 2 min of stereo stems, too big for PS3 memory)."""
@@ -421,12 +424,18 @@ def build_all(sfx_dir: str, out_dir: str, ffmpeg: str = "ffmpeg", codec: str = "
     for f in xgs:
         rep["settings"].append(build_settings(os.path.join(sfx_dir, f), os.path.join(out_dir, f[:-4] + ".cmgs")))
     counts = {}
+    done, total = 0, sum(os.path.getsize(os.path.join(sfx_dir, f)) for f in os.listdir(sfx_dir) if f.endswith(".xwb"))
+
+    def decoded_bytes(n):
+        nonlocal done
+        done += n
+        progress(done, total)
     for f in sorted(os.listdir(sfx_dir)):
         if f.endswith(".xwb"):
             bank = f[:-4]
             r = build_wavebank(os.path.join(sfx_dir, f), os.path.join(out_dir, bank + ".cmwb"), ffmpeg,
                                CODEC_NAMES[codec], streamed=bank in stream_banks, jobs=jobs,
-                               cache_dir=cache_dir, log=log)
+                               cache_dir=cache_dir, log=log, decoded_bytes=decoded_bytes)
             counts[bank] = r["entries"]
             rep["wave_banks"].append(r)
     for f in sorted(os.listdir(sfx_dir)):
