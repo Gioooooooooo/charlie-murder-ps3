@@ -9,6 +9,7 @@
 //     report(type, fields)   box { buffer, base }, progress { step, done, total, text }, running, stats { fps, ms }, message { text, keep }: until
 //                            another one or an empty text. One that still holds when the game has ended says that the saves are not kept, and an error's
 //                            text then says it too. And at the end, after the last try to save, error { code, text, detail } or ended
+//               When both copies of the saves are damaged, that is an error too. The next start in this tab, within ten minutes, goes on with what is left
 //     stop()    ends the game as a console's system menu does: the others hear a goodbye, and what the game hasn't saved by itself is lost.
 //               Resolves after the last report        trace  { log, stats, ring, gain } for tests
 //
@@ -43,8 +44,11 @@ const TEXTS = {
   'gpu-lost': 'The graphics card stopped answering, so the game had to stop. Your saves are kept.',
   memory: "There isn't enough free memory for the game. Close other programs and try again.",
   saves: "Your saves couldn't be read. Close other tabs with this game, make sure that this PC has free disk space, and try again.",
+  damaged: "Your saves in this browser are damaged and can't be read any more. If you try again, the game starts from the beginning.",
+  older: "Your last saves in this browser are damaged and can't be read any more. If you try again, the game goes on from an older save.",
   game: 'The game stopped because of an error. Your saves are kept.',
 };
+const TOLD = 'celllink.damaged';                              // in sessionStorage, with the place of the saves: until when this tab's player counts as told that they are damaged. A website that has told him writes it itself
 const FULL = "Your game can't save: this PC may have too little free disk space.", MANY = "Your game can't save. Remove your saves from this browser to make room.";
 const shared = (Type, n) => new Type(new SharedArrayBuffer(n * 4)), wait = ms => new Promise(ok => setTimeout(ok, ms));
 /** Loads a script, and once more if that fails: while the website is asked for too much, it turns some requests away. The browser remembers
@@ -216,9 +220,16 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     try {
       unlock = await lock(`celllink-save-${account}-cm`);
       if (finished) return unlock();
-      const { entries, old } = await ask();
+      const { entries, old, damaged } = await ask();
       if (finished) return;
       for (const [name, e] of entries) all.set(name.slice(place.length), e);
+      const told = TOLD + place;
+      let news;                                                 // both are damaged, and the player doesn't know it yet: nothing is written over them before
+      try {
+        news = damaged && !(Date.now() < +sessionStorage.getItem(told));
+        if (news) sessionStorage.setItem(told, Date.now() + 600000); else sessionStorage.removeItem(told);          // for one start and for ten minutes: later it may be about others
+      } catch { news = false; }                                 // Firefox can be set to have no sessionStorage: it would stop here each time
+      if (news) return fail('saves', 'both files are damaged', [...all.keys()].some(name => name !== INSTALL_KEY) ? TEXTS.older : TEXTS.damaged);
       if (old) changed++;
     } catch (e) { return fail('saves', String(e)); }
     navigator.storage.persist().catch(() => { });              // the saves are stored either way

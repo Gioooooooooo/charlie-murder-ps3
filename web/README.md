@@ -91,7 +91,9 @@ small letters, to its `File`.
 - **Saves** live in memory while the game runs. As soon as the game has closed one, all of them are stored: as one file in the browser's private file
   system, `/save/<account>/cm/a` or `b` in turn, read back after writing. So the last good copy stays until there is a better one. What the
   browser refuses, because the disk is full, is tried again after 5 s, with the next save and at the end, and the player reads about it as long as it is so.
-  `files.js` has the format; a website can read the files, and writes them with `files.js` while no game runs.
+  If both have been written and neither is good any more, the game says so and stops before it writes over them. The next try in the same tab, within ten
+  minutes, goes on from a save that the database still has from before, or from the beginning. `files.js` has the format; a website can read the files, and
+  writes them with `files.js` while no game runs.
 - **Why not in the browser's database (IndexedDB):** of a write that a full disk refuses, Chromium leaves half a record at the end of the log that all databases
   of a website share, and writes on behind it; at the next opening it takes that for damage and deletes them all (measured with 158, repaired in 161). So the
   database is only read: for saves from before, and for what the player has done since then with the scripts from before. Firefox has no private files in a private

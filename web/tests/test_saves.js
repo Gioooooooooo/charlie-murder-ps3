@@ -25,14 +25,14 @@ function start(pc) {
     if (pc.held.has(p)) throw problem('NoModificationAllowedError');
     pc.held.add(p); mine.add(p);
     return {
-      getSize: () => pc.files.get(p).length,
+      getSize: async () => pc.files.get(p).length,                                  // Chromium before 108 gives a promise
       read(b, { at }) { const got = pc.files.get(p).subarray(at, at + b.length); b.set(got); return wrong('read', b, p) ?? got.length; },
       write(b, { at }) {
         const n = wrong('write', b) ?? b.length, old = pc.files.get(p), now = bytes(Math.max(old.length, at + n), 0);
         now.set(old); now.set(b.subarray(0, n), at); pc.files.set(p, now);
         return n;
       },
-      flush() { wrong('flush', p); }, close() { pc.held.delete(p); mine.delete(p); },
+      async flush() { wrong('flush', p); }, close() { pc.held.delete(p); mine.delete(p); },
     };
   } });
   const later = f => { const r = {}; setTimeout(() => { try { r.result = f(r); r.onsuccess(); } catch (e) { r.error = e; r.onerror(); } }); return r; };
@@ -62,7 +62,7 @@ function start(pc) {
   assert.deepEqual(heard.splice(0), [{ tick: 0 }]);                                 // web/start.js waits for it, the website's saves.js looks past it
   const ask = async (entries, seen) => {
     world.self.onmessage({ data: structuredClone({ saves: ['save', '7', 'cm'], write: entries && { entries, ...(seen !== undefined && { seen }) } }) });
-    for (const end = performance.now() + 60000; !heard.length; await new Promise(ok => setTimeout(ok, 1))) if (performance.now() > end) throw new Error('no answer');
+    for (const end = performance.now() + 60000; !heard.length; await new Promise(setImmediate)) if (performance.now() > end) throw new Error('no answer');
     return heard.shift();
   };
   return { ask, end() { for (const p of mine) pc.held.delete(p); } };
@@ -149,20 +149,37 @@ test("this browser's own key is no save: it is stored before the game has saved 
   assert.deepEqual(await find(other), { entries: beginning, old: false });
 });
 
+/** What can become of a file. */
+const EMPTY = () => bytes(0), HARMS = [b => { b[60] ^= 1; return b; }, b => b.subarray(0, 60), b => b.subarray(0, 10), b => { b[0] = 0; return b; }, EMPTY];
 test('a copy that is damaged or cut off: the one before it counts, and is not written over', async () => {
   const one = [save(GAME, 50, 1)], two = [save(GAME, 50, 2)], three = [save(GAME, 50, 3)];
-  for (const harm of [b => { b[60] ^= 1; }, b => b.subarray(0, 60), b => b.subarray(0, 10), b => { b[0] = 0; }, () => bytes(0)]) {
+  for (const harm of HARMS) {
     const pc = browser();
     await visit(pc, one, two);
-    pc.files.set('save/7/cm/b', harm(pc.files.get('save/7/cm/b')) || pc.files.get('save/7/cm/b'));
+    pc.files.set('save/7/cm/b', harm(pc.files.get('save/7/cm/b')));
     assert.deepEqual(await visit(pc, three), [{ entries: one, old: false }, {}]);
     assert.deepEqual(both(pc), [{ number: 1, entries: one }, { number: 2, entries: three }]);
   }
-  const pc = browser();
-  await visit(pc, one, two);
-  for (const n of ['a', 'b']) pc.files.set('save/7/cm/' + n, bytes(30));
-  pc.database = new Map([[GAME, bytes(4)]]);
-  assert.deepEqual(await find(pc), { entries: [save(GAME, 4, 1, 0)], old: true });  // better than nothing
+});
+
+test('neither copy is good any more: the answer says so, and nothing is written over them until somebody writes', async () => {
+  const one = [save(GAME, 50, 1)], two = [save(GAME, 50, 2)], three = [save(GAME, 50, 3)], A = 'save/7/cm/a', B = 'save/7/cm/b';
+  for (const a of HARMS) for (const b of HARMS) for (const database of [null, new Map([[GAME, bytes(4)]])]) {
+    const pc = browser(), damaged = b !== EMPTY && { damaged: true };               // the second file is empty: a full disk may have refused the very first store, or cut it off
+    await visit(pc, one, two);
+    Object.assign(pc, { database }).files.set(A, a(pc.files.get(A))).set(B, b(pc.files.get(B)));
+    const was = structuredClone(pc.files), found = { entries: database ? [save(GAME, 4, 1, 0)] : [], old: !!database, ...damaged };          // an older save is better than nothing
+    assert.deepEqual(await find(pc), found);
+    assert.deepEqual(pc.files, was);
+    const w = start(pc);                                                            // the website puts the save there that it has kept itself, and asks nothing before
+    assert.deepEqual(await w.ask(three), {});
+    w.end();
+    assert.deepEqual(await find(pc), { entries: three, old: false });
+    pc.files = structuredClone(was);
+    assert.deepEqual(await visit(pc, three, two), [found, {}, {}]);                 // or the player goes on with what is left
+    assert.deepEqual(both(pc, database ? state(pc) : 0), [{ number: 1, entries: three }, { number: 2, entries: two }]);
+    assert.deepEqual(await find(pc), { entries: two, old: false });
+  }
 });
 
 test('a write that a full disk refuses, in each way it does that: the last copy stays, and the next write works', async () => {
@@ -173,6 +190,11 @@ test('a write that a full disk refuses, in each way it does that: the last copy 
     'it reads back as something else': pc => { pc.bad.flush = p => { pc.files.get(p)[70] ^= 1; }; },
   };
   for (const [why, spoil] of Object.entries(ways)) {
+    const fresh = browser();                                                        // the very first write: nobody hears at the next start that saves are damaged which never were there
+    spoil(fresh);
+    for (const { refused } of (await visit(fresh, one, one)).slice(1)) assert.match(refused, new RegExp(why));
+    fresh.bad = {};
+    assert.deepEqual(await find(fresh), { entries: [], old: false }, why);
     const pc = browser(), w = start(pc);
     await w.ask();
     assert.deepEqual(await w.ask(one), {});
@@ -236,6 +258,10 @@ test('a browser without private files keeps them in the database, as before', as
     assert.deepEqual(await visit(fresh, one), [{ entries: [], old: false }, {}]);
     assert.deepEqual(await find(fresh), { entries: one, old: false });
   }
+  const only = Object.assign(browser(), { none: 'SecurityError', database: new Map([[KEY, bytes(32, 7)]]) }), w = start(only);          // here the database is the only place
+  only.bad.readonly = () => { throw problem('UnknownError'); };
+  assert.match((await w.ask([save(GAME, 5)], 0)).refused, /UnknownError/);
+  assert.deepEqual(only.database, new Map([[KEY, bytes(32, 7)]]));
   const pc = Object.assign(browser(), { none: 'UnknownError', database: new Map([[GAME, bytes(5)]]) });          // it has them, and can't open them now
   assert.match((await find(pc)).refused, /UnknownError/);
   assert.equal(pc.opened, 0);
@@ -247,6 +273,9 @@ test('a database that cannot be read: no answer that says "nothing", but it does
     pc.database = new Map([[GAME, bytes(5)]]);
     pc.bad[at] = () => { throw problem('UnknownError'); };
     assert.match((await find(pc)).refused, /UnknownError/, at);
+    let w = start(pc);
+    assert.match((await w.ask(one, 0)).refused, /UnknownError/, at);                // the website would pass over them too
+    w.end();
     pc.bad = {};
     await visit(pc, one);
     pc.database = new Map([[GAME, bytes(6, 2)]]);                                   // and the scripts from before have been here since
@@ -261,6 +290,18 @@ test('a database that cannot be read: no answer that says "nothing", but it does
     assert.match((await find(left)).refused, /UnknownError/, at);                   // else the game would begin anew, and what it saves then would count for ever
     left.bad = {};
     assert.deepEqual(await find(left), { entries: one, old: true }, at);
+    const hurt = browser();                                                         // nor may it when neither copy is good any more
+    await visit(hurt, one, one);
+    for (const n of 'ab') hurt.files.set('save/7/cm/' + n, bytes(30));
+    hurt.database = new Map([[GAME, bytes(5)]]);
+    hurt.bad[at] = () => { throw problem('UnknownError'); };
+    assert.match((await find(hurt)).refused, /UnknownError/, at);
+    w = start(hurt);
+    assert.match((await w.ask(one)).refused, /UnknownError/, at);                   // or a game whose first thread hung would say that the database had nothing
+    assert.deepEqual(await w.ask(one, 0), {}, at);                                  // but the website puts CellLink's save there all the same
+    w.end();
+    hurt.bad = {};
+    assert.deepEqual(await find(hurt), { entries: one, old: false }, at);
   }
   const pc = Object.assign(browser(), { blind: true, database: new Map([[GAME, bytes(5)]]) });          // Firefox before 126 can't say which ones there are
   assert.deepEqual(await find(pc), { entries: [save(GAME, 5, 1, 0)], old: true });

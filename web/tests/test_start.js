@@ -10,9 +10,10 @@ const until = async test => { for (const end = performance.now() + 20000; !test(
 const FULL = "Your game can't save: this PC may have too little free disk space.", MANY = "Your game can't save. Remove your saves from this browser to make room.", STOPPED = 'The game stopped because of an error.';
 
 /** Account 7 starts the game, as far as `ready`. stored: { path: bytes }, its saves; old: they are in no copy yet; taken: another tab has them; unreadable, full: they
-    can't be read or written; dumb: web/files.js says nothing about them; late: another tab gives them back when this promise says so; refused: { worker, files,
-    worklet }, how often the website turns that script away; broken: an error in place of the canvas's picture. */
-async function start({ ready = 'given', stored = {}, old = false, names = null, taken = false, unreadable = false, full = false, dumb = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
+    can't be read or written; damaged: neither copy is good any more; tab: this tab's sessionStorage, or null; dumb: web/files.js says nothing about them; late: another
+    tab gives them back when this promise says so; refused: { worker, files, worklet }, how often the website turns that script away; broken: an error in place of the
+    canvas's picture. */
+async function start({ ready = 'given', stored = {}, old = false, damaged = false, tab = new Map(), names = null, taken = false, unreadable = false, full = false, dumb = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
   const events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, files: 0, worklet: 0 }, entries = Object.entries(stored).map(([n, contents]) => [n, { timestamp: 1, contents }]);
   // stored: what the last write left, with the number of writes; keeper: the thread that keeps the saves, busy while it answers
   const g = { events, reports, limits, asked, full, dumb, stored: new Map(entries), writes: 0, failures: 0, waits: false, lock: null, worker: null, keeper: null, busy: false, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
@@ -21,12 +22,13 @@ async function start({ ready = 'given', stored = {}, old = false, names = null, 
     assert.deepEqual(saves, ['save', '7', 'cm']);
     assert.equal(g.lock, 'celllink-save-7-cm');                                     // or another tab reads what is here before the last save
     if (write ? g.full : unreadable) { g.failures++; return { refused: 'QuotaExceededError' }; }
-    if (!write) return { entries: [...g.stored], old };
+    if (!write) return { entries: [...g.stored], old, ...(damaged && { damaged }) };
     g.stored = new Map(write.entries); g.writes++;
     return {};
   };
   const browser = {
     location: { hostname: 'example.org' }, top: { document: { hasFocus: () => focus }, location: { search: '?CM_PLAYER_NAME=Eve&CM_INPUT=1-2:A' } },
+    sessionStorage: tab && { getItem: name => tab.get(name) ?? null, setItem: (name, value) => { tab.set(name, `${value}`); }, removeItem: name => { tab.delete(name); } },
     document: Object.assign(new EventTarget(), { hidden: false }), addEventListener: events.addEventListener.bind(events),
     navigator: { getGamepads: () => pads, storage: { persist: async () => { throw new TypeError('no lasting storage here'); } },          // the game does without
       locks: { async request(name, options, held) { if (taken) throw new Error('TimeoutError'); g.waits = true; await late; g.lock = name; await held(); g.lock = null; } } },
@@ -264,6 +266,39 @@ test('without the saves the game does not start', async () => {                 
   for (const why of [{ taken: true }, { unreadable: true }]) {
     const g = await start(why);
     assert.deepEqual([g.given, g.reports.map(r => r.code)], [null, ['saves']]);
+  }
+});
+
+test('neither copy of the saves is good any more: the player hears so before anything is written, and the next start in this tab goes on with what is left', async () => {
+  const key = new Uint8Array(32), bytes = new Uint8Array([1, 2]), tab = new Map(), damaged = "in this browser are damaged and can't be read any more. If you try again, the game";
+  const none = `Your saves ${damaged} starts from the beginning.`, older = `Your last saves ${damaged} goes on from an older save.`;
+  for (const [stored, text, saves] of [[{}, none, []], [{ [KEY]: key }, none, []], [{ [KEY]: key, [GAME]: bytes }, older, [['Game_Data/game.sav', bytes]]]]) {
+    const o = { stored, old: KEY in stored, damaged: true, tab };
+    const hears = async more => {
+      const g = await start({ ...o, ...more });
+      assert.deepEqual([g.given, g.writes, g.lock, g.keeper, g.reports.map(r => [r.type, r.code, r.text])], [null, 0, null, null, [['error', 'saves', text]]]);
+    };
+    const goesOn = async more => {
+      const g = await start({ ...o, ...more });
+      assert.deepEqual(g.given.saves, saves);
+      await until(() => g.writes);
+      g.say({ type: 'ended' });
+      await g.game.stop();
+      assert.deepEqual([new Set(g.stored.keys()), g.reports.map(r => r.type)], [new Set([...Object.keys(stored), KEY]), ['ended']]);
+    };
+    await hears();                                                                  // each time that it happens, also when the player has gone on once before
+    await hears({ tab: new Map() });                                                // another tab, and the saves of somebody else: nobody has told this player
+    await hears({ tab: new Map([...tab].map(([name, value]) => [name.replace('7', 'guest'), value])) });
+    const later = ms => { for (const [name, value] of tab) tab.set(name, `${value - ms}`); };
+    later(600000);
+    await hears();                                                                  // a tab that was left open: others may be damaged now
+    await goesOn({ damaged: false });                                               // good ones meanwhile, as when CellLink has sent its copy: that was another time
+    await hears();
+    later(590000);
+    await goesOn();
+    await goesOn({ tab: new Map([['celllink.damaged/save/7/cm/', `${Date.now() + 600000}`]]) });          // the website has told him, and has written that down itself
+    for (const damaged of [false, true]) await goesOn({ damaged, tab: null });       // it must not stop anybody for ever
+    await goesOn({ tab: Object.assign(new Map(), { set() { throw new Error('QuotaExceededError'); } }) });          // nor when it is full
   }
 });
 

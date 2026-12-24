@@ -170,7 +170,8 @@ function mountSaves(FS, saves, save) {
     databases of a website share, writes on behind it, takes it for damage at the next opening and deletes them all. So the database, where the saves were
     before, is only read. It still counts when there is no copy, and when it has changed since: the website was back at the scripts from before for a while, and the
     player went on with those. A browser without files of its own, as Firefox in a private window, keeps the saves there as before.
-      { saves: ['save', account, 'cm'] }                  -> { entries: [[path, { timestamp, contents }], ...], old: they are in the database, and in no copy yet }
+      { saves: ['save', account, 'cm'] }                  -> { entries: [[path, { timestamp, contents }], ...], old: they are in the database, and in no copy yet,
+                                                               damaged: true, if neither file is good and the second one isn't empty }
       { saves, write: { entries } }, in the place of all  -> { }                                                    to both, if it fails: { refused: why }
     A file: MARK, the sum of all that follows, the copy's number, where it ends, where its list ends, as u32; the list as JSON, { seen, entries }, with lengths for the
     contents; the contents. Behind that may stand the rest of a longer copy. seen: what the database had when its saves were taken from there, stateOf() of it. The website's
@@ -249,20 +250,25 @@ function keepSaves() {
     const [names, bytes] = await transact('readonly', (files, all) => [files.getAllKeys(all), files.getAll(all)]);
     return names.map((name, i) => [name, { timestamp: 0, contents: bytes[i] }]);                 // nobody knows when
   }
-  async function first(path) {
+  /** Looks at everything there is, once. write: what the first question wants written: saves from the website, or the game's own after a thread that hung. */
+  async function first(path, write) {
     const files = [];
     let good = null;
     place = `/${path.join('/')}/`;
     try {
       await open(path, files);
       for (const file of files) { const c = await read(file); if (c && !(good && good.number > c.number)) good = c; }
-      const some = !!good && good.entries.some(isSave), before = await fromDatabase().catch(e => { if (some) return []; throw e; }), now = stateOf(before);
+      // The second one is never written before the first one is good, so there were saves. The first one alone may be what a full disk has left of the very first write
+      const damaged = !good && files.length > 0 && await files[1].getSize() > 0, some = !!good && good.entries.some(isSave);
+      // While the database can't be read, nobody knows what it has. That doesn't matter when this copy has saves, or when both are damaged and the website puts
+      // its own there (only those bring a `seen`)
+      const before = await fromDatabase().catch(e => { if (some || damaged && write?.seen !== undefined) return []; throw e; }), now = stateOf(before);
       // seen 0: a player who had no saves there. Then the scripts from before had nothing to go on from either, and what they wrote is a new beginning. It doesn't
       // count, unless this copy has no saves at all. While the database can't be opened, a copy with saves counts; what those scripts wrote is found later, in place of it
       const old = !good || !!now && now !== good.seen && (!!good.seen || !some), entries = old ? before : good.entries;
       key = entries.find(e => !isSave(e));
       [copies, last, seen] = [files, good, old ? now : good.seen];
-      return { entries, old: files.length > 0 && old && entries.length > 0 };
+      return { entries, old: files.length > 0 && old && entries.length > 0, ...(damaged && { damaged }) };
     } catch (e) { for (const f of files) f.close(); throw e; }                                 // the next question begins anew
   }
   async function store(copy) {
@@ -275,7 +281,7 @@ function keepSaves() {
 
   let found = null, turn = Promise.resolve();
   const answer = async ({ saves, write }) => {
-    found = found || await first(saves);
+    found = found || await first(saves, write);
     if (!write) return found;
     await store(write);
     return {};
