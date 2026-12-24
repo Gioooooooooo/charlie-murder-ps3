@@ -101,8 +101,9 @@ def main():
     off, size = find_embedded_assembly(img)
     out = os.path.join(work, "managed", "game.exe")
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out, "wb") as f:
+    with open(out + ".part", "wb") as f:      # the builder takes a game.exe that is there for a whole one
         f.write(img[off:off + size])
+    os.replace(out + ".part", out)
     print("[3/3] managed assembly @0x%X, %d bytes -> %s" % (off, size, out))
 
 

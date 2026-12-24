@@ -75,7 +75,8 @@ $WebName = 'Charlie Murder (Web)'
 $Steps = if ($Web) { 5 } else { 7 }
 New-Item -ItemType Directory -Force $Home_ | Out-Null
 $SettingsFile = "$Home_\settings.json"
-$Settings = if (Test-Path $SettingsFile) { Get-Content $SettingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+$Settings = try { Get-Content -LiteralPath $SettingsFile -Raw | ConvertFrom-Json } catch { $null }
+if (-not $Settings) { $Settings = [pscustomobject]@{} }      # none yet, or cut off while it was written
 
 # $part, $code, $with: for the Game Builder's window (Tell and Part are in its ps3\builder\web-target.ps1)
 function Step($n, $m, $part) { Write-Host ''; Write-Host "[$n/$Steps] $m" -ForegroundColor Cyan; if ($Kit -and $part) { Part $part } }
@@ -128,12 +129,14 @@ Say "game:   $Game"
 
 $Work = "$Home_\work"
 $stamp = "{0}|{1}|{2}" -f $Game, (Get-Item -LiteralPath $Game).Length, (Get-Item -LiteralPath $Game).LastWriteTimeUtc.Ticks
-function Same-Input { return (Test-Path "$Work\input.txt") -and ((Get-Content "$Work\input.txt" -Raw).Trim() -eq $stamp) }
+# an input.txt that was cut off while it was written is empty: not the same
+function Same-Input { return (Test-Path "$Work\input.txt") -and ("$(Get-Content "$Work\input.txt" -Raw -ErrorAction SilentlyContinue)".Trim() -eq $stamp) }
 # the work of a PS3 build from another file stays as it is
 if ($Web -and (Test-Path "$Work\input.txt") -and -not (Same-Input)) { $Work = "$Home_\work-web" }
 $sameGame = Same-Input
 $drive = Get-PSDrive ($Home_.Substring(0, 1))
 if ($Web) {
+    if ((Test-Path -LiteralPath $Game -PathType Container) -and -not (Test-Path -LiteralPath "$Game\Content")) { Fail "$Game has no Content folder: a part of the game is missing." 'changed-copy.folder' }
     $Tools = $WebTools
     $Dest = "$OutDir\$WebName"
     # MB that are still to be written: compiled code, the compiler, the extracted package, the converted content
@@ -153,10 +156,10 @@ if ($KeyFile -and $Kit -and -not $XexTool) {
     $env:CELLLINK_KEY_FILE = (Resolve-Path -LiteralPath $KeyFile).Path
 }
 if (-not $XexTool -and -not $Look) {
-    $found = @(Get-ChildItem $Root, "$Root\xextool" -File -ErrorAction SilentlyContinue |
+    $found = @(Get-ChildItem -LiteralPath $Root, "$Root\xextool" -File -ErrorAction SilentlyContinue |
                Where-Object { $_.Name -match '^(xextool\.exe|xexunpack(\.py|\.exe)?)$' } | Select-Object -First 1)
     if ($found) { $XexTool = $found[0].FullName }
-    elseif ($Settings.xex_tool -and (Test-Path $Settings.xex_tool)) { $XexTool = $Settings.xex_tool }
+    elseif ($Settings.xex_tool -and (Test-Path -LiteralPath $Settings.xex_tool)) { $XexTool = $Settings.xex_tool }
     else {
         Write-Host ''
         Write-Host 'The game''s executable is encrypted. Select your XEX unpacker (XexTool.exe, or an'
@@ -169,10 +172,10 @@ if (-not $KeyFile -and -not $Look) { Save-Setting 'xex_tool' $XexTool }
 Say "unpacker: $XexTool"
 
 if (-not $Python) { $Python = "$Builder\python\python.exe" }
-if (-not (Test-Path $Python)) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
+if (-not (Test-Path -LiteralPath $Python)) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
 if (-not $Python) { Fail 'Python not found (the release zip has its own in builder\python).' 'other.broken' }
 $Cil2C = "$Builder\bin\cil2c.exe"
-if (-not (Test-Path $Cil2C)) { Fail "missing $Cil2C (use the release zip, or run builder\package-release.ps1)." 'other.broken' }
+if (-not (Test-Path -LiteralPath $Cil2C)) { Fail "missing $Cil2C (use the release zip, or run builder\package-release.ps1)." 'other.broken' }
 
 if ($Web) {      # before the long work: can the folder be made there?
     & $Python -I -X utf8 "$Kit\web\webfolder.py" cm $Dest --look
@@ -209,7 +212,7 @@ if (-not (Test-Path "$Work\managed\game.exe")) {
     & $Python "$Root\tools\extract_package.py" $Game $Work --xexunpack $XexTool
     if ($LASTEXITCODE) { Fail 'extraction failed: is this the Charlie Murder XBLA package, and does your XEX unpacker work?' 'changed-copy' }
 } else { Say 'already done' }
-if (-not (Test-Path -LiteralPath "$GameFiles\Content")) { Fail "$GameFiles has no Content folder: this does not look like Charlie Murder." }
+if (-not (Test-Path -LiteralPath "$GameFiles\Content")) { Fail "$GameFiles has no Content folder: this does not look like Charlie Murder." 'changed-copy' }
 
 # ---------------------------------------------------------------- 3. content
 Step 3 "convert the content$(if (-not $Web) { ' for the PS3' }) (the longest step)" 'sound'
@@ -232,7 +235,7 @@ if (-not $converted -or -not $sound) {
     else { Say 'audio: FFmpeg (with the XMA2 decoder) not found, so the game will be silent. Install FFmpeg and run again for sound.' }
     if ($ff -or -not $converted) {
         & $Python @args3
-        if ($LASTEXITCODE) { Fail 'content conversion failed.' }
+        if ($LASTEXITCODE) { Fail 'content conversion failed.' $(if ($GameFiles -eq $Game) { 'changed-copy.folder' } else { 'other' }) }      # a package's files were checked
     }
 } else { Say 'already done' }
 # the effect programs (bloom, colours, blur, water). Every time: it takes seconds, and older work folders have none
@@ -247,9 +250,9 @@ if ($Web) {
     Step 4 'compile the game for the browser (cil2c and Emscripten, a few minutes)'
     $WebBuild = "$Work\web"
     # web\build.py goes by the files' dates, but a newer builder's files can be older than what the last one compiled
-    $srcStamp = (@($Root, $Tools) + @(Get-ChildItem "$Root\runtime", "$Root\xna\native", "$Root\web" -Recurse -File -Include *.c, *.h, build.py |
-                 Sort-Object FullName | ForEach-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash })) -join ','
-    if ((Test-Path "$WebBuild\obj") -and -not ((Test-Path "$WebBuild\builder.txt") -and (Get-Content "$WebBuild\builder.txt" -Raw).Trim() -eq $srcStamp)) {
+    $srcStamp = (@($Root, $Tools) + @(Get-ChildItem -LiteralPath "$Root\runtime", "$Root\xna\native", "$Root\web" -Recurse -File | Where-Object { $_.Extension -in '.c', '.h' -or $_.Name -eq 'build.py' } |
+                 Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })) -join ','
+    if ((Test-Path "$WebBuild\obj") -and -not ((Test-Path "$WebBuild\builder.txt") -and "$(Get-Content "$WebBuild\builder.txt" -Raw)".Trim() -eq $srcStamp)) {
         Say 'a newer builder than last time: compiling everything again'
         Remove-Item -Recurse -Force "$WebBuild\obj"
     }
@@ -288,8 +291,8 @@ if ($Web) {
 Step 4 'cil2c: compile the game''s .NET code to C'
 $Gen = "$Work\gen"
 # the XNA layer (netplay, CellLink) is compiled to C with the game: a newer builder makes it again
-$binStamp = (@("$Cil2C", "$Builder\bin\Cil2C.Xna.dll", "$Builder\bin\Cil2C.Corlib.dll") | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash }) -join ','
-if ((Test-Path "$Gen\game.h") -and -not ((Test-Path "$Gen\builder.txt") -and (Get-Content "$Gen\builder.txt" -Raw).Trim() -eq $binStamp)) {
+$binStamp = (@("$Cil2C", "$Builder\bin\Cil2C.Xna.dll", "$Builder\bin\Cil2C.Corlib.dll") | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ','
+if ((Test-Path "$Gen\game.h") -and -not ((Test-Path "$Gen\builder.txt") -and "$(Get-Content "$Gen\builder.txt" -Raw)".Trim() -eq $binStamp)) {
     Say 'a newer builder than last time: compiling the game code again'
     Remove-Item -Recurse -Force $Gen
 }
@@ -340,7 +343,8 @@ New-Item -ItemType Directory -Force "$PkgRoot\USRDIR" | Out-Null
 Copy-Item "$Ps3\PARAM.SFO" "$PkgRoot\PARAM.SFO"
 Copy-Item "$Ps3\EBOOT.BIN" "$PkgRoot\USRDIR\EBOOT.BIN"
 Copy-Item "$Icons\ICON0.PNG", "$Icons\PIC0.PNG" $PkgRoot
-Get-ChildItem $GameFiles -Directory | Where-Object { $_.Name -notin @('Content', 'Runtime') } | ForEach-Object {
+# the game's own folders: a player's folder can hold other things
+Get-ChildItem -LiteralPath $GameFiles -Directory | Where-Object { $_.Name -in 'AvatarAwards', 'character', 'clothes', 'draw', 'food', 'gfx', 'loading', 'map', 'monster', 'scene', 'smashable', 'weapons', 'worldmap' } | ForEach-Object {
     robocopy $_.FullName "$PkgRoot\USRDIR\$($_.Name)" /E /NJH /NJS /NFL /NDL /NP | Out-Null
 }
 Copy-Item "$GameFiles\*.resources" "$PkgRoot\USRDIR\"
