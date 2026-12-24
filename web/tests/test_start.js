@@ -213,7 +213,7 @@ test('the folder: its handle, or in Firefox the list of its files', async () => 
   const { openFiles } = new Function(fs.readFileSync(path.join(__dirname, '..', 'files.js'), 'utf8') + '\nreturn { openFiles };')();
   const a = new Blob(['abc']), b = new Blob(['12345']), list = [['a.bin', 3], ['Content/B.xnb', 5]], open = (source, list) => openFiles({ ...source, root: 'title' }, list, () => { });
   const get = (at, n) => { if (!at[n]) throw Object.assign(new Error(n), { name: at.error || 'NotFoundError' }); return at[n]; };
-  const handle = at => ({ getDirectoryHandle: async n => handle(get(at, n)), getFileHandle: async n => ({ getFile: async () => get(at, n) }) });
+  const handle = at => ({ async *keys() { if (at.away) throw new DOMException('', 'NotFoundError'); }, getDirectoryHandle: async n => handle(get(at, n)), getFileHandle: async n => ({ getFile: async () => get(at, n) }) });
   for (const source of [{ folder: handle({ title: { 'a.bin': a, Content: { 'B.xnb': b } } }) }, { files: new Map([['title/a.bin', a], ['title/content/b.xnb', b]]) }]) {
     const files = await open(source, list);
     assert.deepEqual(list.map(([n]) => files.get(n).size), [3, 5]);
@@ -221,7 +221,7 @@ test('the folder: its handle, or in Firefox the list of its files', async () => 
     await assert.rejects(open(source, [['c.bin', 1]]), { code: 'folder', message: '"c.bin" is missing in the folder. Build it again.' });
     await assert.rejects(open(source, [['a.bin', 4]]), { code: 'folder', message: '"a.bin" in the folder is damaged. Build it again.' });
   }
-  await assert.rejects(open({ folder: handle({ title: { error: 'NotAllowedError' } }) }, list), { code: 'folder', message: "Your browser can't read the game's folder any more. Choose the folder again." });
+  for (const at of [{ title: { error: 'NotAllowedError' } }, { away: true }]) await assert.rejects(open({ folder: handle(at) }, list), { code: 'folder', message: "Your browser can't read the game's folder any more. Choose the folder again." });
   // the folder was made again while the game runs, and this file has become shorter
   const cut = { size: 3, slice: () => new Blob(['a']) }, file = (await open({ files: new Map([['title/a.bin', cut]]) }, [['a.bin', 3]])).get('a.bin'), gone = { code: 'folder', message: '"a.bin" can\'t be read any more. Choose the folder again.' };
   globalThis.FileReaderSync = class { readAsArrayBuffer() { return new ArrayBuffer(1); } };

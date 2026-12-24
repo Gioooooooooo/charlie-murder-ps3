@@ -61,7 +61,8 @@ async function openFiles({ folder, files: given, http, root }, list, progress) {
       const [name, size] = list[next++], path = `${root}/${name}`, i = path.lastIndexOf('/');
       let file;
       try { file = given ? given.get(path.toLowerCase()) : await (await (await open(path.slice(0, i))).getFileHandle(path.slice(i + 1))).getFile(); } catch (e) {
-        if (e.name === 'NotAllowedError') throw folderError("Your browser can't read the game's folder any more. Choose the folder again.");
+        // it may not be read any more, or all of it is gone: on a stick that was pulled out
+        if (e.name === 'NotAllowedError' || !await folder.keys().next().then(() => true, () => false)) throw folderError("Your browser can't read the game's folder any more. Choose the folder again.");
       }
       if (!file) throw folderError(`"${name}" is missing in the folder. Build it again.`);
       if (file.size !== size) throw folderError(`"${name}" in the folder is damaged. Build it again.`);
