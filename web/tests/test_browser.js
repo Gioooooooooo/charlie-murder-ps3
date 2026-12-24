@@ -81,6 +81,8 @@ test('a save that the browser refuses is stored later, also when it has closed t
   await sleep(500);
   await running();
   await page.wait("document.getElementById('state').textContent === \"Your game can't save. Free some space on this PC.\"");
+  await page.wait(FRAME + ' > 1700', 120000);                   // the settings are written by then,
+  await sleep(500);                                             // and refused as well
   await clear();                                                // closes every connection
   await page.send('Storage.overrideQuotaForOrigin', { origin });
   console.log(await stop());

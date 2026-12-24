@@ -2,7 +2,7 @@
 // the module and starts the game. /folder/ is the player's folder as web/serve.py puts it together; a real one can be dropped on the page.
 // Settings of xna_native.h and cmaudio.h work in the address (?CM_LOCKSTEP=1&CM_INPUT=...), but not CM_SHOTS, CM_VRAM_LIMIT, CM_AUDIO_DEVICE and CM_AUDIO_DUMP.
 'use strict';
-const charlie = window.charlie = { game: null, running: false, ended: null, reports: [] };
+const charlie = window.charlie = { game: null, running: false, ended: null, kept: '', reports: [] };          // kept: what stays wrong while the game runs (it can't save)
 const $ = id => document.getElementById(id);
 let timer = 0;
 const say = (text, ms) => { $('state').textContent = text; clearTimeout(timer); timer = ms ? setTimeout(say, ms, '') : 0; };
@@ -13,11 +13,11 @@ const files = Object.fromEntries(['start', 'loader', 'worker', 'files', 'worklet
 const report = (type, fields) => {
   charlie.reports.push(type);
   if (type === 'progress') mention(fields.text + (fields.total > 1 ? ` ${Math.round(fields.done / fields.total * 100)}%` : ''));
-  if (type === 'running') { charlie.running = true; mention(charlie.game.trace.gain.context.state === 'running' ? '' : HINT); }
+  if (type === 'running') { charlie.running = true; mention(charlie.kept || (charlie.game.trace.gain.context.state === 'running' ? '' : HINT)); }
   if (type === 'stats') { $('fps').textContent = `${fields.fps.toFixed(0)} fps, longest ${fields.ms.toFixed(1)} ms`; if ($('state').textContent === HINT && charlie.game.trace.gain.context.state === 'running') say(''); }
-  if (type === 'message') say(fields.text, 8000);
+  if (type === 'message') { if (fields.keep) charlie.kept = fields.text; say(fields.text, fields.keep && charlie.running ? 0 : 8000); }
   if (type === 'error' || type === 'ended') {
-    const { text = 'The game has ended.', detail = '' } = fields;
+    const { text = `The game has ended. ${charlie.kept}`, detail = '' } = fields;
     charlie.ended = `${text}\n${detail}`;
     say(`${text}\nReload the page to start it again.\n\n${detail}`);
   }
@@ -42,7 +42,7 @@ async function play(source, player = { names: null, account: 'guest' }) {
   if (charlie.game) await charlie.game.stop();
   for (const old of document.querySelectorAll('canvas')) old.remove();
   const canvas = document.body.appendChild(document.createElement('canvas'));
-  Object.assign(charlie, { game: null, running: false, ended: null });
+  Object.assign(charlie, { game: null, running: false, ended: null, kept: '' });
   charlie.game = await start({ canvas, module, memory: null, manifest, source: { ...source, root: manifest.root }, ...player, volume: 1, files, report });
 }
 

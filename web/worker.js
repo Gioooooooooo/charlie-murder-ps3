@@ -1,11 +1,11 @@
 // worker.js: runs the game. It owns the canvas, so WebGL is called from here, and it returns to the browser after every
-// frame. It says that it is here, then web/start.js sends one message to start it. Pads, sound and two words, STOP and
-// HIDDEN, are in shared memory, because no message arrives here while a level loads.
+// frame. It says that it is here, then web/start.js sends one message to start it. Pads, sound and two words, STOP and HIDDEN,
+// are in shared memory, because no message arrives here while a level loads; a third one, LINE, goes the other way.
 'use strict';
 
 (() => {                                // the loader has names of its own in the same worker
 
-const STOP = 0, HIDDEN = 1, STEP = 1000 / 60;
+const STOP = 0, HIDDEN = 1, LINE = 2, STEP = 1000 / 60;          // LINE: the game waits for files from a server (web/files.js)
 // the numbers of xna_web_stats; the first four are ms, all but the last two go on rising
 const [GL, GC, SOUND, UPLOAD, GCS, DRAWS, SPRITES, PICTURES, TEXTURES, HEAP, READ] = Array(11).keys();     // READ: added here, ms in files.js
 const log = text => { full ||= /out of memory/i.test(text); postMessage({ type: 'log', text: String(text).trimEnd() }); };
@@ -18,12 +18,13 @@ async function fail(x) {
   if (over) return;
   over = true;
   try { leave(); } catch { }             // the game is broken already: as far as it still can
+  if (x && x.code === 'left') return end();          // in the middle of a wait for a file
   let code = x && typeof x.code === 'string' && x.code;
   if (!code) {                           // when the graphics card is gone the game can fail before the browser says why
     await new Promise(ok => setTimeout(ok, 100));
     code = gl && gl.isContextLost() ? 'gpu-lost' : full ? 'memory' : 'game';
   }
-  const why = String(x && (x.stack || x.message) || x), more = x && x.message && !why.includes(x.message) ? `${x}\n` : '';          // Firefox's stack leaves out what the error says
+  const why = String(x && (x.stack || x.message) || x), more = (x && x.why ? `${x.why}\n` : '') + (x && x.message && !why.includes(x.message) ? `${x}\n` : '');          // Firefox's stack leaves out what the error says
   postMessage({ type: 'error', code, text: code === 'folder' ? x.message : undefined, detail: x && x.errno ? `file system error ${x.errno}` : more + why });
 }
 const failure = (code, text) => Object.assign(new Error(text), { code });
@@ -51,7 +52,9 @@ async function start(o) {
     log('web: ' + gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
     canvas.addEventListener('webglcontextlost', () => fail(failure('gpu-lost', 'the WebGL context was lost')));
   }
-  const title = await openFiles(o.source, o.list, (done, total) => { if (done % 50 === 0 || done === total) postMessage({ type: 'progress', step: 'read', done, total, text: "Opening the game's files…" }); });
+  const step = (done, total, text) => postMessage({ type: 'progress', step: 'read', done, total, text }), MB = n => Math.round(n / 1e6);
+  const title = await (o.source.http ? openServer(o.source, o.list, ctl, (done, total) => step(done, total, `Loading the game's files: ${MB(done)} of ${MB(total)} MB`))
+    : openFiles(o.source, o.list, (done, total) => { if (done % 50 === 0 || done === total) step(done, total, "Opening the game's files…"); }));
   if (over) return;
   if (Atomics.load(ctl, STOP)) return end();
   postMessage({ type: 'progress', step: 'start', done: 0, total: 0, text: 'Starting the game…' });
@@ -72,7 +75,8 @@ const end = () => { over = true; postMessage({ type: 'ended' }); };
 function run({ ctl, env, saves }, title) {
   const M = self.Module, FS = M.FS;
   let began = performance.now();                               // this frame
-  mountTitle(FS, title, () => { if (performance.now() - began > 20) M._xna_web_fetched(); });         // a level loads: the sound must not run dry
+  const spent = () => performance.now() - began;
+  mountTitle(FS, title, () => { if (spent() > 20) M._xna_web_fetched(); }, spent);         // a level loads: the sound must not run dry
   mountSaves(FS, saves, (name, bytes) => postMessage({ type: 'save', name, bytes }, [bytes.buffer]));
   const t0 = performance.now(), code = M.callMain([]);         // Game.Run up to the first frame
   if (code) throw new Error('the game ended with ' + code);
@@ -88,6 +92,7 @@ function run({ ctl, env, saves }, title) {
   let running = false, ahead = false, since = began = performance.now();
   let shown = began, pictures = 0, longest = 0;                 // the last picture; since the last report: how many, and the longest time without a new one
   const tell = M.waited = () => {                               // once a second, also while the game waits for the other players inside a frame
+    if (Atomics.load(ctl, LINE)) Atomics.store(ctl, LINE, 0);   // it has its files
     const t = performance.now();
     if (t - since < 1000) return;
     numbers();

@@ -5,10 +5,12 @@ picture and an AudioWorklet for the sound. It plays in Chrome, Edge and Firefox,
 
 - **On this PC:** a small server on 127.0.0.1 hands your browser the scripts, the module and the game's files.
 - **On a website** such as CellLink's: the site serves five scripts, the *set*, which hold nothing of the game. The module
-  and the game's files stay in a folder on the player's PC, which the page reads after the player has picked it. There it can also play online.
+  and the game's files stay in a folder on the player's PC, which the page reads after the player has picked it, or come from that player's own
+  copy on the server. There it can also play online.
 
 **A build is not for hosting.** `charlie.wasm` contains the game's code and the folder `title` its files. Keep the output
-outside every repository (`build.py` refuses a folder inside one) and never upload it. Only what `site.py` writes may be served.
+outside every repository (`build.py` refuses a folder inside one) and never put it where anybody else can get it. Only what `site.py` writes may
+be served to others.
 
 ## Build and play
 
@@ -21,9 +23,8 @@ python web/build.py <game.exe> <build folder>
 python web/serve.py <build folder> <extracted package> <converted content>
 ```
 
-Then open http://127.0.0.1:8362/ in Edge or Chrome. About 400 MB are read while the logos play. A player's folder that is dropped
-on the page plays from there instead. Firefox needs 17 to 35 ms for each file that comes over HTTP, so a level loads for minutes there. On a
-website's page the game reads from the player's folder, which is fast in Firefox too.
+Then open http://127.0.0.1:8362/ in Edge, Chrome or Firefox. The page loads 176 MB before the game starts, and in play what the next area
+needs. A player's folder that is dropped on the page plays from there instead.
 
 | Pad | Key | Pad | Key |
 | --- | --- | --- | --- |
@@ -49,7 +50,8 @@ python web/site.py <folder for the scripts> <build folder>
 writes the set `charlie-1`: `start.js`, `loader.js`, `worker.js`, `files.js` and `worklet.js`. They work with everybody's build:
 `loader.js` comes out of the build, but the same for each (not with `--quick`). `start.js` begins with what the page has to hand it, what it reports, and
 the lists `needs` that a module has to match. The set's number rises when those lists or the shared memory between the scripts and the
-module change; players then build again. The scripts need no `eval` and no network, and the page needs the headers that `serve.py` sends (shared memory).
+module change; players then build again. The scripts need no `eval`, and the network only for a game that lies on a server. The page needs the headers
+that `serve.py` sends (shared memory).
 A script that can't be loaded is asked for once more after 2 s, because a website that is asked for too much turns some requests away.
 
 The player's folder: `charlie.wasm`, `title/` with the files of `title_files()` in `serve.py`, and `celllink-web.json`: the manifest in `serve.py`.
@@ -60,6 +62,12 @@ the game plays with wrong colours and says nothing.
 Chrome and Edge give a page a handle of that folder, which it can keep for the next visit. Firefox gives only the folder's files, after a choice in its
 window or a drop, and for one visit. So `start()` takes either: `source.folder`, or `source.files`, a Map from each file's path below the folder, in
 small letters, to its `File`.
+
+Or the folder lies on a server, only for the player whose copy it is and who is signed in: `source.http` is its address there. `worker.js` asks for whole
+files, which the server can send compressed, and for parts of the two that are over 32 MB (`Range`), at most six at a time, each with the list's SHA-256 behind its
+address (`?v=`). So it can be sent with `Cache-Control: private, max-age=31536000, immutable`, and the browser keeps it for the next visit. When the line breaks, or
+the answer is 429 or 5xx, the worker asks again after 0.1, 1, 2, 4, 8 and 15 s, and the player reads about it. If the game can't go on without the file, it ends
+after the last of these, and at once at any other 4xx: then the player may not have it. Music that isn't here in time is silent, and the game goes on.
 
 ## How it works
 
@@ -79,7 +87,7 @@ small letters, to its `File`.
   second one; on any other the clock decides, so that the game is never too fast. In a hidden tab the browser asks for no pictures,
   so the worker goes by the clock and draws nothing: the others in an online game notice nothing.
 - **No long frames in play.** What the game would read, compile or collect in a fight happens earlier: every file up to 3 MB is
-  read while the logos play, the long functions are called once before the start, because a browser compiles them at their first call
+  read while the logos play (from a server, the files of the areas that a map leads to, while it is played), the long functions are called once before the start, because a browser compiles them at their first call
   (`cil2c --warm-up`), each shader draws a dot when it is loaded, and garbage is collected in the frame that has just loaded a level.
 - **Garbage is collected between frames.** WebAssembly hides local variables from the program, so the stack cannot be
   scanned. `cil_gc_collect` only makes a note, and `cil_gc_safepoint` collects when no managed code is running.
@@ -94,13 +102,14 @@ small letters, to its `File`.
 
 ```powershell
 node web/tests/test_start.js
+node web/tests/test_files.js
 node web/tests/test_set.js <build folder> <extracted package> <converted content>
 node web/tests/test_online.js <build folder> <extracted package> <converted content> <CellLink's server folder>
 ```
 
-The first needs no game: it checks what the website relies on in `start.js`. The others run the real game in Node, without picture and sound: one
-from a player's folder to a level, its saves, stopping, a script that is turned away, damaged files, a lack of memory, a hidden tab and displays
-of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
+The first two need no game: one checks what the website relies on in `start.js`, the other what `files.js` does when a server's line breaks. The others
+run the real game in Node, without picture and sound: one from a player's folder or a server to a level, its saves, stopping, a script that is turned away,
+damaged files, a lack of memory, a hidden tab and displays of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
 repository.
 
 With `serve.py` running, `tests/test_browser.js <output folder> [<player's folder>]` checks a level with its sound, the saves, a save that the

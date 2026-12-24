@@ -3,11 +3,12 @@
 //
 //   CellLinkGames.cm.needs = { imports, exports }    what web/build.py's loader offers a module, and what it expects of it
 //   CellLinkGames.cm.start({ canvas, module, manifest, source, names, account, volume, files, report }) -> a promise of { stop(), volume(v), trace }
-//     manifest  the folder's list; files: [[path, size, ...], ...]     source   { folder, root }, { files, root } or, for tests, { http, root }
+//     manifest  the folder's list; files: [[path, size, sha256], ...]     source   { folder, root }, { files, root } or, on a server, { http, root }
 //     names     { handle, ... } of a player who is signed in, or null: no network        account  whose saves; 'guest' without one
 //     files     the addresses of this folder's other scripts, by 'charlie-1/<name>'
-//     report(type, fields)   box { buffer, base }, progress { step, done, total, text }, running, stats { fps, ms }, message { text }, and
-//                            at the end, when everything is saved, error { code, text, detail } or ended
+//     report(type, fields)   box { buffer, base }, progress { step, done, total, text }, running, stats { fps, ms }, message { text, keep }: until
+//                            another one or an empty text, and still so when the game has ended. And at the end, when everything is saved,
+//                            error { code, text, detail } or ended
 //     stop()    ends the game as a console's system menu does: the others hear a goodbye, and what the game hasn't saved by itself is lost.
 //               Resolves after the last report        trace  { log, stats, ring, gain } for tests
 //
@@ -35,14 +36,16 @@ const needs = {
 const SAVES = 'celllink-saves', STORE = 'files', INSTALL_KEY = 'net_install.bin';
 const LOCK_WAIT = 10000, STOP_WAIT = 8000, AGAIN = 2000;       // ms; the page takes the frame away after 10 s
 const MOST = 16 << 20;                                        // bytes of saves for an account; the game's own take 26 KB
-const STOP = 0, HIDDEN = 1;                                   // the words of ctl (web/worker.js)
+const STOP = 0, HIDDEN = 1, LINE = 2;                         // the words of ctl (web/worker.js)
 const TEXTS = {
   'gpu-none': "This PC's graphics card or driver can't run this game in the browser. Update the driver and switch on graphics acceleration in the browser's settings.",
-  'gpu-lost': 'The graphics card stopped answering, so the game had to stop. Press Play to start it again.',
+  'gpu-lost': 'The graphics card stopped answering, so the game had to stop. Your saves are kept.',
   memory: "There isn't enough free memory for the game. Close other programs and try again.",
   saves: "Your saves couldn't be read. Close other tabs with this game and try again.",
-  game: 'The game stopped because of an error.',
+  game: 'The game stopped because of an error. Your saves are kept.',
 };
+const DOWN = "The connection to your game's files is down. Trying again…", SLOW = 'The game loads its files from the server. It goes on in a moment.',
+  LONG = 'The game still waits for its files. Your connection is slow or down.';
 const shared = (Type, n) => new Type(new SharedArrayBuffer(n * 4));
 /** Loads a script, and once more if that fails: while the website is asked for too much, it turns some requests away. The browser remembers
     which sound script failed and doesn't ask for that address again, so the second one differs in what no server sees. */
@@ -142,11 +145,20 @@ const thread = address => new Promise((ok, no) => {
 
 async function start({ canvas, module, manifest, source, names, account, volume, files, report }) {
   const place = `/save/${account}/cm/`, address = name => files['charlie-1/' + name];
-  const ctl = shared(Int32Array, 2), pad = shared(Int32Array, 7), ring = { ctl: shared(Int32Array, 4), data: shared(Float32Array, 65536 * 2), frames: 65536 };
+  const ctl = shared(Int32Array, 3), pad = shared(Int32Array, 7), ring = { ctl: shared(Int32Array, 4), data: shared(Float32Array, 65536 * 2), frames: 65536 };
   const closed = new AbortController(), gain = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }).createGain();
   const trace = { log: [], stats: [], ring, gain };
-  let worker = null, unlock = () => {}, written = Promise.resolve(), told = false, finished = null;
+  let worker = null, unlock = () => {}, written = Promise.resolve(), finished = null;
   gain.gain.value = volume;
+
+  const notes = { line: '', saves: '', sound: '' };           // what the player has to know as long as it is so; the first of them is shown
+  let shown = '';
+  const note = (what, text) => {
+    notes[what] = text;
+    const first = notes.line || notes.saves || notes.sound;
+    if (first !== shown) report('message', { text: first, keep: true });
+    shown = first;
+  };
 
   /** The one way out: no more input, the last saves are stored, then the page is told. */
   const finish = (type, fields = {}) => finished = finished || Promise.resolve().then(async () => {       // not at once: abort() makes stop() call this again
@@ -155,7 +167,9 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     gain.context.close();
     await storeWaiting();
     unlock();
-    if (fields.code === 'game' && !told) fields.text += ' Your saves are kept.';
+    notes.line = notes.sound = '';                            // that is over
+    note('saves', notes.saves);
+    if (type === 'error' && notes.saves) fields.text = `${fields.text.replace(' Your saves are kept.', '')} ${notes.saves}`;
     report(type, fields);
   });
   const fail = (code, detail, text) => finish('error', { code, text: text || TEXTS[code], detail: [detail, ...trace.log.slice(-30)].join('\n') });
@@ -168,7 +182,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     sizes.set(name, size(name, bytes));
     return true;
   };
-  const tell = text => { if (!told) report('message', { text: "Your game can't save. " + text }); told = true; };
+  const tell = text => { if (!notes.saves) note('saves', "Your game can't save. " + text); };
   const waiting = new Map();                                  // name -> bytes: saves that aren't stored yet
   /** Stores them, one after the other. What the browser refuses gets another try with the next save and at the end: the player may have made room. */
   const storeWaiting = () => written = written.then(async () => {
@@ -182,6 +196,20 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     if (!fits(name, bytes)) return tell('Remove your saves from this browser to make room.');
     waiting.set(name, bytes);
     storeWaiting();
+  };
+
+  let progress, since = 0, looks = 0, said = '';              // the last one, null when the game runs; since when the game waits for a file; what the bar says about that
+  const loading = d => { progress = d; report('progress', said ? { ...d, text: said } : d); };
+  const look = () => {                                        // the game's files are on a server: why the picture stands
+    if (progress === undefined) return;
+    const line = Atomics.load(ctl, STOP) ? 0 : Atomics.load(ctl, LINE);           // a player who leaves waits for nothing
+    since = line ? since || performance.now() : 0;
+    const wait = line && performance.now() - since, text = line === 2 ? DOWN : wait > 15000 ? LONG : wait > 2000 ? SLOW : '';
+    looks = line && !progress ? looks + 1 : 0;
+    if (looks && looks % 4 === 0) report('stats', { fps: 0, ms: wait });          // the worker can't, and the page would take it for dead
+    if (looks % 28 === 27) shown = '';                        // once more: in full screen the page shows it for 8 s
+    if (!progress) return note('line', text);
+    if (text !== said) { said = text; loading(progress); }
   };
 
   let box = null;
@@ -216,19 +244,22 @@ async function start({ canvas, module, manifest, source, names, account, volume,
       if (type === 'log') { trace.log.push(d.text); if (trace.log.length > 20000) trace.log.splice(0, 5000); }
       else if (type === 'stats') { trace.stats.push(d); if (trace.stats.length > 600) trace.stats.shift(); report('stats', { fps: d.fps, ms: d.ms }); }
       else if (type === 'save') store(d.name, d.bytes);
+      else if (type === 'progress') loading(d);
+      else if (type === 'running') { progress = null; said = ''; report(type, d); }
       else if (type === 'error') fail(d.code, d.detail, d.text);
       else if (type === 'ended') finish('ended');
       else report(type, d);
     };
     const screen = canvas.transferControlToOffscreen();
-    worker.postMessage({ canvas: screen, module, files: { files: address('files'), loader: address('loader') }, source, list: manifest.files.map(([name, size]) => [name, size]),
+    worker.postMessage({ canvas: screen, module, files: { files: address('files'), loader: address('loader') }, source, list: manifest.files,
       saves: saves.filter(([name]) => name !== INSTALL_KEY), key, env, ctl, pad, ring, box }, [screen]);
 
+    if (source.http) { const timer = setInterval(look, 250); closed.signal.addEventListener('abort', () => clearInterval(timer)); }
     const hidden = () => { Atomics.store(ctl, HIDDEN, document.hidden ? 1 : 0); if (document.hidden) worker.postMessage({ hidden: true }); };
     document.addEventListener('visibilitychange', hidden, { signal: closed.signal });
     hidden();
     input(pad, () => { if (gain.context.state === 'suspended') gain.context.resume(); }, closed.signal);
-    sound(address('worklet'), ring, gain).catch(e => { trace.log.push('no sound: ' + e); if (!finished) report('message', { text: 'The game has no sound. Leave it and start it again.' }); });
+    sound(address('worklet'), ring, gain).catch(e => { trace.log.push('no sound: ' + e); if (!finished) note('sound', 'The game has no sound. Leave it and start it again.'); });
   })().catch(e => {
     const why = String(e && e.stack || e);
     fail('game', e && e.message && !why.includes(e.message) ? `${e}\n${why}` : why);          // Firefox's stack leaves out what the error says
@@ -239,6 +270,8 @@ async function start({ canvas, module, manifest, source, names, account, volume,
     volume(v) { gain.gain.value = v; },
     stop() {
       Atomics.store(ctl, STOP, 1);
+      Atomics.notify(ctl, STOP);                              // it may be waiting for a server
+      look();
       if (box) { const words = new Int32Array(box); Atomics.add(words, 1, 1); Atomics.notify(words, 1); }       // it may be waiting for the others
       return new Promise(ok => {
         const end = () => finish('ended').then(ok);
