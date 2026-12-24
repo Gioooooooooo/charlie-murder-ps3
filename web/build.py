@@ -79,7 +79,8 @@ def compile_all(sources, out_dir, flags, jobs):
         return s, r.returncode, r.stderr
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
-        for s, rc, err in ex.map(one, todo):
+        for job in concurrent.futures.as_completed([ex.submit(one, s) for s in todo]):
+            s, rc, err = job.result()
             done += os.path.getsize(s)
             tell(f" {done} {total}")
             if rc:
