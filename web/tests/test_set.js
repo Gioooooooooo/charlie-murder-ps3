@@ -2,7 +2,7 @@
 //   BUILD, GAME, CONTENT   as for web/serve.py
 'use strict';
 const test = require('node:test'), assert = require('node:assert'), fs = require('fs'), path = require('path');
-const { prepare, game, sleep, XMLHttpRequest } = require('./node.js'), { serve } = require('./server.js');
+const { prepare, game } = require('./node.js');
 const made = prepare(...process.argv.slice(2)), { files } = made, start = o => game({ ...made, ...o });
 const FAST = { CM_LOCKSTEP: '1', CM_NOVSYNC: '1' };                                  // one step a frame, as fast as it goes
 // buttons at these frames; the logos last 1204
@@ -31,47 +31,6 @@ test('a second start finds the saves', async () => {
   const g = start({ env: { ...FAST, CM_INPUT: OPTIONS }, saves });
   assert.equal((await g.until('save', m => m.name === SETTINGS)).bytes[0], 1, 'the game has read them');
   assert.equal((await g.stop()).type, 'ended');
-});
-
-test('from a server to a level: what the game wants is here before it does', async t => {
-  const server = await serve(files);
-  t.after(server.close);
-  const g = start({ server, env: { CM_LOCKSTEP: '1', CM_INPUT: NEW_GAME } }), { asked } = server;      // not faster than a display: Node would leave the network no time
-  await g.until('log', m => m.text === 'audio: cue music/metal', 180000);
-  assert.equal((await g.stop()).type, 'ended', JSON.stringify(g.messages.at(-1)));
-  const whole = asked.filter(a => !(a.from >= 0)).map(a => (a.sync ? 'waited: ' : '') + a.name);
-  assert.deepEqual(whole.filter((n, i) => n.startsWith('waited') || whole.indexOf(n) < i), []);       // it waits for none, and nothing comes twice
-  assert.ok(asked.filter(a => a.sync).length <= 3);                                   // but for the lists of the music and the first piece, which begins while their starts are still to come
-  assert.equal(g.waits(), 0);                                                         // and says so no longer
-  assert.ok(whole.includes('map/data/hell.zax'));                                    // the first level's
-  console.log(`${whole.length} files of ${server.list.length}, ${asked.length - whole.length} parts of the music`);
-});
-
-test('from a server: where the maps lead to', async t => {
-  const server = await serve(files), script = map => title.get(`map/data/${map}.zax`), bytes = name => new Uint8Array(fs.readFileSync(files[name]));
-  t.after(server.close);
-  const { openServer } = new Function('XMLHttpRequest', fs.readFileSync(path.join(made.set, 'files.js'), 'utf8') + '\nreturn { openServer };')(XMLHttpRequest);
-  const title = await openServer(server.source, server.list, new Int32Array(new SharedArrayBuffer(12)), () => { });
-  title.get('loading/loadgroup/master.zgx').read(bytes('loading/loadgroup/master.zgx'));
-  // one for each command: endlevel, altlevel, altlevelseg, leftmidexit
-  for (const [map, next, sheet] of [['mall9', 'mallout', 'billboard'], ['beach1', 'barnfront', 'barnring'], ['mallfront2', 'mallpets', 'convenience'], ['burnedin', 'burnedlot', 'park']]) {
-    script(map).read(bytes(`map/data/${map}.zax`));
-    for (const end = performance.now() + 10000; !(script(next).kept && title.get(`Content/gfx/${sheet}.rsxt`).kept); await sleep(20)) assert.ok(performance.now() < end, map);
-  }
-});
-
-test('leaving a game whose server does not answer', async t => {
-  for (const [name, line] of [['Content/gfx/sprites.rsxt', 0], ['Content/sfx/music.cmwb', 2]]) {       // before the game starts, and in its first picture
-    const server = await serve(files);
-    t.after(server.close);
-    server.fault(name, line ? 503 : 'silent', 99);
-    const g = start({ server });
-    await g.until('progress', p => line || p.done > 100e6);
-    for (const end = performance.now() + 60000; g.waits() !== line; await sleep(20)) assert.ok(performance.now() < end, JSON.stringify(g.messages.at(-1)));
-    const began = performance.now();
-    assert.equal((await g.stop()).type, 'ended', JSON.stringify(g.messages.at(-1)));
-    assert.ok(performance.now() - began < 2000, name);
-  }
 });
 
 test('stopping while it loads', async () => {

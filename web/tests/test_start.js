@@ -12,11 +12,10 @@ const FULL = "Your game can't save: this PC may have too little free disk space.
 /** Account 7 starts the game, as far as `ready`. stored: { path: bytes }, its saves; old: they are in no copy yet; taken: another tab has them; unreadable, full: they
     can't be read or written; dumb: web/files.js says nothing about them; late: another tab gives them back when this promise says so; refused: { worker, files,
     worklet }, how often the website turns that script away; broken: an error in place of the canvas's picture. */
-async function start({ ready = 'given', source = {}, stored = {}, old = false, names = null, taken = false, unreadable = false, full = false, dumb = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
+async function start({ ready = 'given', stored = {}, old = false, names = null, taken = false, unreadable = false, full = false, dumb = false, late = null, pads = [], focus = true, refused = {}, broken = null } = {}) {
   const events = new EventTarget(), reports = [], limits = [], asked = { worker: 0, files: 0, worklet: 0 }, entries = Object.entries(stored).map(([n, contents]) => [n, { timestamp: 1, contents }]);
-  let clock = 0, look = () => { };
   // stored: what the last write left, with the number of writes; keeper: the thread that keeps the saves, busy while it answers
-  const g = { events, reports, limits, asked, full, dumb, stored: new Map(entries), writes: 0, failures: 0, waits: false, lock: null, look() { clock += 250; look(); }, worker: null, keeper: null, busy: false, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
+  const g = { events, reports, limits, asked, full, dumb, stored: new Map(entries), writes: 0, failures: 0, waits: false, lock: null, worker: null, keeper: null, busy: false, given: null, sound: false, say: data => g.worker.onmessage({ data }) };
   const here = script => ++asked[script] > (refused[script] || 0), failed = new Set();        // failed: sound scripts that a browser doesn't ask for again
   const answer = ({ saves, write }) => {
     assert.deepEqual(saves, ['save', '7', 'cm']);
@@ -47,12 +46,11 @@ async function start({ ready = 'given', source = {}, stored = {}, old = false, n
       }
       terminate() { if (g[this.is] === this) g[this.is] = null; if (this.is === 'keeper') g.busy = false; }
     },
-    performance: source.http ? { now: () => clock } : performance, clearInterval: id => id === 'look' ? look = () => { } : clearInterval(id),
-    setInterval: (f, ms) => { if (ms !== 250) return setInterval(f, ms).unref(); look = f; return 'look'; },
+    setInterval: (f, ms) => setInterval(f, ms).unref(),
     setTimeout: (f, ms, ...a) => { if (ms === 2000) setTimeout(f); else limits.push({ ms, end: () => f(...a) }); },      // the end of a longer wait is the test's to choose
   };
   new Function(...Object.keys(browser), SOURCE)(...Object.values(browser));
-  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen() { if (broken) throw broken; return {}; } }, module: {}, manifest: { files: [['a.bin', 3, 'c0de']] }, source, names, account: 7, volume: 1,
+  g.game = await globalThis.CellLinkGames.cm.start({ canvas: { transferControlToOffscreen() { if (broken) throw broken; return {}; } }, module: {}, manifest: { files: [] }, source: {}, names, account: 7, volume: 1,
     files: { 'charlie-1/worker': 'worker', 'charlie-1/files': 'files', 'charlie-1/worklet': 'worklet' }, report: (type, fields) => reports.push({ type, ...fields, writes: g.writes }) });
   await until(() => g[ready] || reports.some(r => r.type === 'error'));
   return g;
@@ -70,9 +68,9 @@ test('a player who is signed in', async () => {
   assert.deepEqual(env, { CM_PLAYER_NAME: 'AdaByron_of_Lond' });                    // and nothing from the address
   await until(() => g.writes);
   assert.deepEqual([key.length, g.stored.get(KEY).contents, g.stored.get(GAME)], [32, key, { timestamp: 1, contents: bytes }]);
-  const words = new Int32Array(buffer), bell = words[1], woken = [Atomics.waitAsync(g.given.ctl, 0, 0).value, Atomics.waitAsync(words, 1, bell).value], stopped = g.game.stop();
+  const words = new Int32Array(buffer), bell = words[1], woken = Atomics.waitAsync(words, 1, bell).value, stopped = g.game.stop();
   assert.deepEqual([g.given.ctl[0], words[1]], [1, bell + 1]);
-  assert.deepEqual(await Promise.race([Promise.all(woken), sleep(1000)]), ['ok', 'ok']);       // it may be waiting for a file, or for the others
+  assert.equal(await Promise.race([woken, sleep(1000)]), 'ok');                     // it may be waiting for the others
   g.say({ type: 'ended' });
   await stopped;
 });
@@ -207,51 +205,6 @@ test('a game that does not answer', async () => {
   end(g, 8000);
   await stopped;
   assert.deepEqual(g.reports.map(r => r.type), ['ended']);
-});
-
-test('files that come from a server', async () => {
-  const g = await start({ source: { http: '/x/', root: 'title' } }), { ctl, list } = g.given;
-  const DOWN = "The connection to your game's files is down. Trying again…", SLOW = 'The game loads its files from the server. It goes on in a moment.', LONG = 'The game still waits for its files. Your connection is slow or down.';
-  const LOADING = 'Loading: 5 of 9 MB', progress = () => g.say({ type: 'progress', step: 'read', done: 5, total: 9, text: LOADING });
-  const said = () => g.reports.splice(0).map(r => r.type === 'stats' ? [r.fps, r.ms] : [r.type, r.text]);
-  /** What the player reads when the word LINE has been this for so many looks, four a second. */
-  const look = (line, n = 1) => { ctl[2] = line; for (; n; n--) g.look(); return said(); };
-  assert.deepEqual(list, [['a.bin', 3, 'c0de']]);                                   // with what the address of each is made of
-  assert.deepEqual(look(2, 3), []);                                                 // refused at once: there is no progress yet that could say so
-  look(0);
-  progress();
-  assert.deepEqual(said(), [['progress', LOADING]]);
-  assert.deepEqual(look(2, 9), [['progress', DOWN]]);                               // before the game runs that stands at the progress
-  progress();
-  assert.deepEqual(said(), [['progress', DOWN]]);
-  assert.deepEqual(look(0, 9), [['progress', LOADING]]);
-  g.say({ type: 'running' });
-  assert.deepEqual([said(), look(1, 9)], [[['running', undefined]], [[0, 750], [0, 1750]]]);          // not for every file; but the page hears that there is no picture
-  assert.deepEqual(look(1, 1), [['message', SLOW]]);
-  assert.deepEqual(look(1, 90).filter(r => r[0]), [['message', SLOW], ['message', SLOW], ['message', LONG], ['message', LONG]]);         // again every 7 s: in full screen it goes away
-  assert.deepEqual(look(2, 1), [['message', DOWN]]);
-  assert.deepEqual(look(0, 40), [['message', '']]);
-  g.full = true;                                                                    // the other thing that the player has to know comes back after it
-  g.say(save());
-  await until(() => g.reports.length);
-  assert.deepEqual([said(), look(0, 40), look(2), look(0, 40)], [[['message', FULL]], [], [['message', DOWN]], [['message', FULL]]]);
-  assert.deepEqual(look(2), [['message', DOWN]]);
-  g.game.stop();                                                                    // who leaves waits for nothing
-  assert.deepEqual([said(), look(2, 40)], [[['message', FULL]], []]);
-  g.say({ type: 'ended' });
-  await g.game.stop();
-  assert.deepEqual([said(), look(2, 40)], [[['ended', undefined]], []]);            // nothing after the last report
-  assert.ok(g.reports.every(r => r.type !== 'message' || r.keep));
-});
-
-test('what the player reads about the files does not stand at the end', async () => {
-  const g = await start({ source: { http: '/x/', root: 'title' } }), { ctl } = g.given;
-  g.say({ type: 'running' });
-  ctl[2] = 2;
-  g.look();
-  g.say({ type: 'error', code: 'game' });
-  await g.game.stop();
-  assert.deepEqual(g.reports.map(r => r.text), [undefined, "The connection to your game's files is down. Trying again…", '', 'The game stopped because of an error. Your saves are kept.']);
 });
 
 test('a script that the website turns away is asked for once more', async () => {

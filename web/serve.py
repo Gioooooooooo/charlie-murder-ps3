@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKIP = {"content", "runtime", "avatarawards", "save", "shots"}         # the last two: a folder in which the PC build has run
 SET = "charlie-1"            # what a website serves, by the list of functions between loader.js and the module (`needs` in start.js). Also in start.js, page.js, index.html, tests/test_browser.js, README.md
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json"}
-# as on the website, where 'self' is missing in connect-src: there only worker.js reaches the network, and there only the player's own copy of the game
+# as on the website, where 'self' is missing in connect-src: there no script of the set reaches the network
 PAGE_RULES = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
               "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
 SCRIPT_RULES = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"
