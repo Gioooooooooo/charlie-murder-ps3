@@ -91,6 +91,8 @@ after the last of these, and at once at any other 4xx: then the player may not h
   (`cil2c --warm-up`), each shader draws a dot when it is loaded, and garbage is collected in the frame that has just loaded a level.
 - **Garbage is collected between frames.** WebAssembly hides local variables from the program, so the stack cannot be
   scanned. `cil_gc_collect` only makes a note, and `cil_gc_safepoint` collects when no managed code is running.
+- **The sound comes 100 ms after it was mixed.** The game mixes once a picture, 60 ms ahead, and a picture that takes longer would be a hole in the sound. So
+  `worklet.js` keeps 40 ms more in the ring. When that gets low it asks for more, up to 200 ms, and while all is well it goes back slowly.
 - **One thread.** The sound streams that have a thread of their own elsewhere are read by `cma_stream_poll`. When a level loads in
   an online game, the game waits for the others inside one frame, for up to 20 s: sound goes on, the picture stands still.
 - **Exceptions** are setjmp/longjmp, on WebAssembly's own exception handling.
@@ -110,12 +112,13 @@ after the last of these, and at once at any other 4xx: then the player may not h
 node web/tests/test_start.js
 node web/tests/test_files.js
 node web/tests/test_saves.js
+node web/tests/test_sound.js
 node web/tests/test_set.js <build folder> <extracted package> <converted content>
 node web/tests/test_online.js <build folder> <extracted package> <converted content> <CellLink's server folder>
 ```
 
-The first three need no game: they check what the website relies on in `start.js`, what `files.js` does when a server's line breaks, and how it keeps the saves on a
-disk that is full, or whose files are damaged or held by another tab. The others run the real game in Node, without picture and sound: one from a player's folder or a server to a level, its saves, stopping, a script that is turned away,
+The first four need no game: they check what the website relies on in `start.js`, what `files.js` does when a server's line breaks, how it keeps the saves on a disk that
+is full, or whose files are damaged or held by another tab, and what `worklet.js` plays when the game is late. The others run the real game in Node, without picture and sound: one from a player's folder or a server to a level, its saves, stopping, a script that is turned away,
 damaged files, a lack of memory, a hidden tab and displays of 60, 65 and 120 Hz; the other two copies that find each other and play together, through CellLink's own scripts and relay, which are not in this
 repository.
 
