@@ -7,7 +7,7 @@ const problem = name => new DOMException('made up', name), bytes = (n, x = 1) =>
 
 /** A browser of this PC. files: 'save/7/cm/a' -> its bytes; database: null or a Map, path -> bytes; bad: what goes wrong, { method: what happens there }; none: it has no private
     files, and this is how it says so; blind: nobody can ask which databases there are. opened: how often the database was. */
-const browser = () => ({ files: new Map(), folders: new Set(['']), held: new Set(), database: null, opened: 0, bad: {}, none: null, blind: false });
+const browser = () => ({ files: new Map(), folders: new Set(['']), held: new Set(), waited: 0, database: null, opened: 0, bad: {}, none: null, blind: false });
 
 /** The worker, as web/start.js or the website's saves.js starts it. ask(entries) has it write these and gives its answer; seen: only the website says that. */
 function start(pc) {
@@ -54,7 +54,7 @@ function start(pc) {
       }),
     },
     IDBKeyRange: { bound: (from, to, after, before) => n => (after ? n > from : n >= from) && (before ? n < to : n <= to) },
-    setTimeout: (f, ms) => setTimeout(f, ms / 100),
+    setTimeout: (f, ms) => { pc.waited += ms; if (pc.waited >= pc.free) pc.held.clear(); setImmediate(f); },
   };
   if (pc.blind) delete world.indexedDB.databases;
   if (pc.none === 'old') delete world.FileSystemFileHandle.prototype.createSyncAccessHandle; else world.self.FileSystemFileHandle = world.FileSystemFileHandle;
@@ -62,7 +62,7 @@ function start(pc) {
   assert.deepEqual(heard.splice(0), [{ tick: 0 }]);                                 // web/start.js waits for it, the website's saves.js looks past it
   const ask = async (entries, seen) => {
     world.self.onmessage({ data: structuredClone({ saves: ['save', '7', 'cm'], write: entries && { entries, ...(seen !== undefined && { seen }) } }) });
-    for (const end = performance.now() + 5000; !heard.length; await new Promise(ok => setTimeout(ok, 1))) if (performance.now() > end) throw new Error('no answer');
+    for (const end = performance.now() + 60000; !heard.length; await new Promise(ok => setTimeout(ok, 1))) if (performance.now() > end) throw new Error('no answer');
     return heard.shift();
   };
   return { ask, end() { for (const p of mine) pc.held.delete(p); } };
@@ -84,8 +84,8 @@ function parse(b) {
 }
 /** The two files; seen: 0 in each if not said otherwise. */
 const both = (pc, seen = 0) => ['a', 'b'].map(n => { const c = parse(pc.files.get('save/7/cm/' + n)); if (c) { assert.equal(c.seen, seen); delete c.seen; } return c; });
-/** What the database has of this account, as the website's saves.js counts it. */
-const state = pc => { const mine = [...pc.database].filter(([n]) => n.startsWith(PLACE)).sort(([a], [b]) => a < b ? -1 : 1); return mine.length ? sum(mine.flatMap(([n, b]) => [...Buffer.from(n), ...b])) : 0; };
+/** What the database has of this account's saves, as the website's saves.js counts it. */
+const state = pc => { const mine = [...pc.database].filter(([n]) => n.startsWith(PLACE) && n !== KEY).sort(([a], [b]) => a < b ? -1 : 1); return mine.length ? sum(mine.flatMap(([n, b]) => [...Buffer.from(n), ...b])) : 0; };
 
 test('a new player: two empty files, and no database is made', async () => {
   const pc = browser();
@@ -133,6 +133,20 @@ test('the website was back at the scripts from before for a while: what was play
   other.database = new Map([[GAME, bytes(9, 3)]]);
   assert.deepEqual(await visit(other, one), [{ entries: one, old: false }, {}]);
   assert.deepEqual(both(other).map(c => c.number), [1, 2]);                         // and it still says that, for the website, which keeps the other one too
+});
+
+test("this browser's own key is no save: it is stored before the game has saved anything", async () => {
+  const key = save(KEY, 32, 7, 0), one = [save(GAME, 9, 9), key], beginning = [save(GAME, 5, 1, 0), key];
+  const pc = browser();                                                             // with the scripts from before somebody once left while the game still loaded
+  pc.database = new Map([[KEY, bytes(32, 7)]]);
+  assert.deepEqual(await visit(pc, [key], one), [{ entries: [key], old: true }, {}, {}]);
+  pc.database.set(GAME, bytes(5));                                                  // later they were back, found no saves, and the player began anew
+  assert.deepEqual(await find(pc), { entries: one, old: false });
+  const other = browser();                                                          // and somebody did that with these scripts, and has played with the others since
+  await visit(other, [key]);
+  other.database = new Map(beginning.map(([n, e]) => [n, e.contents]));
+  assert.deepEqual(await visit(other, beginning), [{ entries: beginning, old: true }, {}]);
+  assert.deepEqual(await find(other), { entries: beginning, old: false });
 });
 
 test('a copy that is damaged or cut off: the one before it counts, and is not written over', async () => {
@@ -188,12 +202,13 @@ test('files that another tab still holds, and a file that is not read to its end
   const pc = browser(), one = [save(GAME, 50, 1)], w = start(pc);
   await visit(pc, one);
   pc.held.add('save/7/cm/b');
-  setTimeout(() => pc.held.clear(), 20);
+  pc.free = 4000;
   assert.deepEqual(await w.ask(), { entries: one, old: false });
   w.end();
-  pc.held.add('save/7/cm/b');
+  Object.assign(pc, { waited: 0, free: undefined }).held.add('save/7/cm/b');
   const other = start(pc);
   assert.match((await other.ask()).refused, /NoModificationAllowedError/);
+  assert.equal(pc.waited, 5000);
   assert.deepEqual([...pc.held], ['save/7/cm/b']);                                  // it lets go of the first one
   pc.held.clear();
   pc.bad.read = () => 10;
@@ -217,7 +232,13 @@ test('a browser without private files keeps them in the database, as before', as
     pc.bad.readwrite = () => { throw problem('QuotaExceededError'); };
     assert.match((await w.ask(one)).refused, /QuotaExceededError/);
     assert.equal(pc.database.has(SETTINGS), true);
+    const fresh = Object.assign(browser(), { none });                                 // each private window of Firefox begins so
+    assert.deepEqual(await visit(fresh, one), [{ entries: [], old: false }, {}]);
+    assert.deepEqual(await find(fresh), { entries: one, old: false });
   }
+  const pc = Object.assign(browser(), { none: 'UnknownError', database: new Map([[GAME, bytes(5)]]) });          // it has them, and can't open them now
+  assert.match((await find(pc)).refused, /UnknownError/);
+  assert.equal(pc.opened, 0);
 });
 
 test('a database that cannot be read: no answer that says "nothing", but it does not matter once there is a copy', async () => {
@@ -228,8 +249,11 @@ test('a database that cannot be read: no answer that says "nothing", but it does
     assert.match((await find(pc)).refused, /UnknownError/, at);
     pc.bad = {};
     await visit(pc, one);
+    pc.database = new Map([[GAME, bytes(6, 2)]]);                                   // and the scripts from before have been here since
     pc.bad[at] = () => { throw problem('UnknownError'); };
     assert.deepEqual(await find(pc), { entries: one, old: false }, at);
+    pc.bad = {};
+    assert.deepEqual(await find(pc), { entries: [save(GAME, 6, 2, 0)], old: true }, at);
   }
   const pc = Object.assign(browser(), { blind: true, database: new Map([[GAME, bytes(5)]]) });          // Firefox before 126 can't say which ones there are
   assert.deepEqual(await find(pc), { entries: [save(GAME, 5, 1, 0)], old: true });

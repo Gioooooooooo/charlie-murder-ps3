@@ -180,8 +180,10 @@ function keepSaves() {
   let place, copies, last, seen, key;                          // copies: the two files; last: the good one of them that was written last, { file, number, seen, entries }; key: the install key's entry
 
   const sum = (b, h = 0x811c9dc5) => { for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i], 0x01000193); return h >>> 0; };          // FNV-1a
-  /** All that the database has, as one number: the sum of each path and its contents, one after the other. 0: nothing. */
-  const stateOf = entries => entries.reduce((h, [name, e]) => sum(e.contents, sum(new TextEncoder().encode(name), h || undefined)), 0);
+  /** Is this one of the game's saves? The install key is none: web/start.js stores it before the game has saved anything. */
+  const isSave = ([name]) => name !== place + INSTALL_KEY;
+  /** All saves that the database has, as one number: the sum of each path and its contents, one after the other. 0: none. */
+  const stateOf = entries => entries.filter(isSave).reduce((h, [name, e]) => sum(e.contents, sum(new TextEncoder().encode(name), h || undefined)), 0);
   /** What is in this file, or null if it is nothing or damaged. */
   async function read(file) {
     const b = new Uint8Array(await file.getSize()), v = new DataView(b.buffer), word = at => v.getUint32(at, true);          // before Chromium 108 a promise, as from flush()
@@ -255,9 +257,10 @@ function keepSaves() {
       await open(path, files);
       for (const file of files) { const c = await read(file); if (c && !(good && good.number > c.number)) good = c; }
       const before = await fromDatabase().catch(e => { if (good) return []; throw e; }), now = stateOf(before);
-      // seen 0: a player who had nothing there. Then the scripts from before had nothing to go on from either, and what they wrote is a new beginning
-      const old = !good || !!now && !!good.seen && now !== good.seen, entries = old ? before : good.entries;
-      key = entries.find(([name]) => name === place + INSTALL_KEY);
+      // seen 0: a player who had no saves there. Then the scripts from before had nothing to go on from either, and what they wrote is a new beginning. It doesn't
+      // count, unless this copy has no saves at all. While the database can't be opened, the copy counts; what those scripts wrote is found later, in place of it
+      const old = !good || !!now && now !== good.seen && (!!good.seen || !good.entries.some(isSave)), entries = old ? before : good.entries;
+      key = entries.find(e => !isSave(e));
       [copies, last, seen] = [files, good, old ? now : good.seen];
       return { entries, old: files.length > 0 && old && entries.length > 0 };
     } catch (e) { for (const f of files) f.close(); throw e; }                                 // the next question begins anew

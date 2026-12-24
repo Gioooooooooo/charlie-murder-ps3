@@ -31,7 +31,13 @@ const before = async all => {
   for (const name in all) t.objectStore('files').put(Uint8Array.from(all[name].split(',')), name);
   await new Promise((ok, no) => { t.oncomplete = ok; t.onabort = no; });
   db.close();
-  await (await navigator.storage.getDirectory()).removeEntry('save', { recursive: true });
+};
+/** In the page: deletes the files with the saves. The browser may still hold them for a moment after their worker has ended. */
+const drop = async () => {
+  for (let n = 0; ; n++) try { return await (await navigator.storage.getDirectory()).removeEntry('save', { recursive: true }); } catch (e) {
+    if (e.name !== 'NoModificationAllowedError' || n === 50) throw e;
+    await new Promise(ok => setTimeout(ok, 100));
+  }
 };
 const FULL = "Your game can't save: this PC may have too little free disk space.", STATE = "document.getElementById('state').textContent";
 
@@ -83,6 +89,7 @@ test('the saves are stored, and a second start and a second visit find them', as
   console.log(await stop());
   assert.deepEqual([await saves('guest'), Object.keys(await saves('7'))], [all, ['/save/7/cm/net_install.bin']]);
   await page.js(`(${before})(${JSON.stringify(all)})`);         // and this is a player from before
+  await page.js(`(${drop})()`);
   await page.go(HOME + FAST + OPTIONS);
   await sleep(500);
   await running();
@@ -94,7 +101,7 @@ test('the saves are stored, and a second start and a second visit find them', as
 
 test('a save that the browser refuses is stored later', async () => {
   const origin = HOME.slice(0, -2), room = limit => page.send('Storage.overrideQuotaForOrigin', { origin, ...limit });
-  await page.js("navigator.storage.getDirectory().then(d => d.removeEntry('save', { recursive: true }))");
+  await page.js(`(${drop})()`);
   await page.send('Storage.clearDataForOrigin', { origin, storageTypes: 'indexeddb' });
   await page.go(HOME + FAST + OPTIONS);
   await sleep(500);

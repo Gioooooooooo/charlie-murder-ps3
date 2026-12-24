@@ -185,7 +185,7 @@ async function start({ canvas, module, manifest, source, names, account, volume,
       await ask({ entries: [...all].map(([name, e]) => [place + name, e]) });
       stored = now;
     } catch (e) {                                             // a full disk isn't always named: the browser may only say that it gave up
-      trace.log.push('saves: ' + e);
+      if (notes.saves !== FULL) trace.log.push('saves: ' + e);          // not each try: an error's details are the last 30 lines
       text = FULL;
       if (!finished) again = setTimeout(storeAll, REFUSED);
     }

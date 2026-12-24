@@ -5,7 +5,7 @@
 const charlie = window.charlie = { game: null, running: false, ended: null, kept: '', reports: [] };          // kept: what stays wrong while the game runs (it can't save)
 const $ = id => document.getElementById(id);
 let timer = 0;
-const say = (text, ms) => { $('state').textContent = text; clearTimeout(timer); timer = ms ? setTimeout(say, ms, '') : 0; };
+const say = (text, ms) => { $('state').textContent = text; clearTimeout(timer); timer = ms ? setTimeout(() => say(charlie.running ? charlie.kept : ''), ms) : 0; };
 const mention = text => { if (!timer) say(text); };            // not over a message that is still being read
 const HINT = 'Press a key or click for sound';
 const files = Object.fromEntries(['start', 'loader', 'worker', 'files', 'worklet'].map(n => [`charlie-1/${n}`, `/play/charlie-1/${n}.js`]));

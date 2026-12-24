@@ -19,6 +19,7 @@ async function start({ ready = 'given', stored = {}, old = false, names = null, 
   const here = script => ++asked[script] > (refused[script] || 0), failed = new Set();        // failed: sound scripts that a browser doesn't ask for again
   const answer = ({ saves, write }) => {
     assert.deepEqual(saves, ['save', '7', 'cm']);
+    assert.equal(g.lock, 'celllink-save-7-cm');                                     // or another tab reads what is here before the last save
     if (write ? g.full : unreadable) { g.failures++; return { refused: 'QuotaExceededError' }; }
     if (!write) return { entries: [...g.stored], old };
     g.stored = new Map(write.entries); g.writes++;
@@ -128,6 +129,7 @@ test('a save that found no room is stored later, when the player has made some',
   await refused(save(1));
   end(g, 5000);                                                                     // the next try finds it as full as before, and says nothing new
   await until(() => g.failures === 2);
+  assert.equal(g.game.trace.log.filter(l => /^saves: /.test(l)).length, 1);          // for the details of an error: 30 lines, and not all of them this one
   g.full = false;
   end(g, 5000);
   await stored(GAME, 1);
